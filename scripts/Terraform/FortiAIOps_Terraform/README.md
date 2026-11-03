@@ -73,11 +73,16 @@ Review the plan before entering `yes`. Run these commands from the same project 
 
 ## 3. Connect to FortiAIOps
 
-After initialization completes, open the HTTPS URL in the `AWS_FortiAIOps` or `Azure_FortiAIOps` output. Allow the appliance to finish startup. Its initial certificate may not be trusted by your browser; verify that the address is your deployed public IP before continuing.
+After initialization completes, open the HTTPS URL under the AWS or Azure section of the `FortiAIOps` output. Only enabled clouds appear; the summary is omitted when both deployment switches are `"no"`. Allow the appliance to finish startup. Its initial certificate may not be trusted by your browser; verify that the address is your deployed public IP before continuing.
 
-- **AWS FortiAIOps 3.x:** username `admin`; the initial password is the EC2 instance ID. Retrieve it explicitly with `terraform output -raw AWS_FortiAIOps_Initial_Password`. Custom images may differ. Change the appliance password when prompted.
-- **Azure:** username `admin`; the initial appliance password is blank. Set a new password when prompted, using Serial Console if needed. Subsequent logins use the password set inside the appliance. Terraform does not track that changed password.
-- `terraform output -raw Azure_VM_Admin_Password` retrieves the Azure provisioning password supplied to `osProfile`. It is a separate value from the appliance login.
+The connection summary is formatted text with dashed cloud headings. Normal `terraform apply` adds its standard `<<EOT` / `EOT` markers. To display just the text, run:
+
+```sh
+terraform output -raw FortiAIOps
+```
+
+- **AWS FortiAIOps 3.x:** username `admin`; the initial password is the EC2 instance ID shown as `Password` in the connection details. The separate sensitive compatibility output remains available with `terraform output -raw AWS_FortiAIOps_Initial_Password`. Custom images may differ. Change the appliance password when prompted.
+- **Azure:** username `admin`; `Initial_Password` shows `blank` (leave the password field empty). Set a new password when prompted, using Serial Console if needed. Subsequent logins use the password set inside the appliance. Terraform does not track that changed password.
 
 See Fortinet's [initial configuration](https://docs.fortinet.com/document/fortiaiops/3.4.0/user-guide/509334/initial-fortiaiops-configuration) and [AWS deployment](https://docs.fortinet.com/document/fortiaiops/3.4.0/user-guide/908492/amazon-web-services-aws) documentation for image-specific login and setup details.
 

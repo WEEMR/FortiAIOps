@@ -12,12 +12,6 @@ output "AWS_FortiAIOps_Initial_Password" {
   sensitive   = true
 }
 
-output "Azure_VM_Admin_Password" {
-  description = "Configured Azure VM provisioning password, separate from the appliance admin login."
-  value       = module.Azure_FortiAIOps.VM_Admin_Password
-  sensitive   = true
-}
-
 output "Management_Source_CIDR" {
   description = "Detected public IPv4 /32 or your explicit SSH/HTTPS source override."
   value       = local.Management_Source_CIDR
