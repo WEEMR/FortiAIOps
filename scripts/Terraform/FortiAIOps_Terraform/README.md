@@ -21,25 +21,13 @@ Deploy FortiAIOps to AWS, Azure, or both from this folder. Each cloud has an ind
 
 These are lab defaults. Fortinet's [3.4.0 sizing requirements](https://docs.fortinet.com/document/fortiaiops/3.4.0/user-guide/4548/pre-installation-requirements) specify 8 CPUs, 32 GB RAM, and 500 GB data storage. The smaller lab configuration does not establish vendor support. Azure rejects data-disk input below 100 GiB in this configuration. Cloud charges and Fortinet licensing depend on your selected image, region, size, disks, public IPs, traffic, and subscription terms.
 
-## 1. Create your local input file
+## 1. Edit your input file
 
-Open a terminal in `FortiAIOps_Terraform`, the folder containing `main.tf`.
+Open the extracted `FortiAIOps_Terraform` folder containing `main.tf` and the included sanitized `User_Input.auto.tfvars`. Open `User_Input.auto.tfvars` in your editor and enter your settings. Terraform loads this file automatically; no copy command or `-var-file` option is needed.
 
-macOS / Linux:
+Both cloud switches start at `"no"`, with no credentials or AMI selected. Change the switch for each cloud you want to deploy to `"yes"` and complete its required inputs below. AWS and Azure may both be enabled.
 
-```sh
-cp -n Shared_Resources/User_Input.auto.tfvars.example User_Input.auto.tfvars
-```
-
-Windows PowerShell:
-
-```powershell
-if (!(Test-Path -LiteralPath 'User_Input.auto.tfvars')) {
-    Copy-Item -LiteralPath 'Shared_Resources/User_Input.auto.tfvars.example' -Destination 'User_Input.auto.tfvars'
-}
-```
-
-These commands preserve an existing input file. Edit `User_Input.auto.tfvars`; Terraform loads it automatically. Both cloud switches initially equal `"no"`.
+Keep your completed input file private. Use a new empty folder for a new download; do not overwrite an existing deployment’s input file or state. The unchanged `Shared_Resources/User_Input.auto.tfvars.example` remains available as a recovery template if you delete the starter.
 
 ```hcl
 username                = "fortilab"
