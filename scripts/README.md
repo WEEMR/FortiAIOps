@@ -1,0 +1,5 @@
+# FortiAIOps downloads
+
+[Terraform download catalog](Terraform/README.md) — the complete AWS/Azure FortiAIOps project, safe input template, versioned ZIP and integrity records.
+
+[Deployment guide](https://guides.fortinetpslab.com/fortiaiops) · [Public downloads](../README.md)
