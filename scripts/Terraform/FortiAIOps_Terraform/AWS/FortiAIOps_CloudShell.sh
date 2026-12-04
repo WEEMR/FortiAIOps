@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.9
+release_version=2026-12-04.11
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
 reviewed_templates=(
@@ -293,21 +293,61 @@ show_boot_estimate() {
     note 'Press Enter to skip the timer.'
     python3 -c '
 import math
+import os
 import select
 import sys
 import time
 
 duration = int(sys.argv[1])
-end = time.monotonic() + duration
+term = os.environ.get("TERM", "dumb")
+color = term != "dumb" and "NO_COLOR" not in os.environ
+rich_color = color and ("256color" in term or "direct" in term or os.environ.get("COLORTERM") in ("truecolor", "24bit"))
+unicode_track = term != "dumb" and sys.stdout.encoding.lower().replace("-", "") == "utf8"
+fill, rail = ("━", "─") if unicode_track else ("=", ".")
+tips = ("◉", "●", "◎", "●") if unicode_track else (">",)
+
+def tint(text, code):
+    return f"\033[{code}m{text}\033[0m" if color and text else text
+
+def draw(elapsed, columns):
+    remaining = max(0, math.ceil(duration - elapsed))
+    seconds_done = duration - remaining
+    percent = f"{100 * seconds_done // duration:3d}%"
+    clock = f"{remaining // 60}:{remaining % 60:02d}"
+    label = "Boot estimate  " if columns >= 44 else ""
+    suffix = f"  {percent}  {clock} left"
+    width = min(42, columns - len(label) - len(suffix))
+    if width < 5:
+        compact = f"{percent.strip()}  {clock}" if columns >= 10 else clock
+        return compact[:columns]
+
+    filled = width * seconds_done // duration
+    # Colour the completed track from deep teal to ice. Only the tip pulses.
+    shades = ("38;5;37", "38;5;43", "38;5;79", "38;5;116", "38;5;159") if rich_color else ("36",)
+    track = ""
+    for index, shade in enumerate(shades):
+        cells = (index + 1) * filled // len(shades) - index * filled // len(shades)
+        track += tint(fill * cells, shade)
+    if remaining:
+        tip = tips[int(elapsed * 2) % len(tips)]
+        track += tint(tip, "1;96") + tint(rail * (width - filled - 1), "38;5;243" if rich_color else "2")
+    return tint(label, "1") + track + "  " + tint(percent, "1;36") + "  " + clock + " left"
+
+start = time.monotonic()
+previous_width = 0
 try:
     while True:
-        remaining = max(0, math.ceil(end - time.monotonic()))
-        filled = 20 * (duration - remaining) // duration
-        bar = "#" * filled + "-" * (20 - filled)
-        print(f"\r  [{bar}]  {remaining // 60}:{remaining % 60:02d} remaining ", end="", flush=True)
-        if remaining == 0:
+        elapsed = time.monotonic() - start
+        columns = max(1, (os.get_terminal_size(sys.stdout.fileno()).columns or 80) - 1)
+        line = draw(elapsed, columns)
+        if columns != previous_width and color:
+            print("\r\033[2K", end="")
+        print("\r" + line, end="", flush=True)
+        previous_width = columns
+        if elapsed >= duration:
             break
-        readable, _, _ = select.select([sys.stdin], [], [], 1)
+        interval = 0.5 if unicode_track else 1
+        readable, _, _ = select.select([sys.stdin], [], [], min(interval, duration - elapsed))
         if readable:
             sys.stdin.readline()
             break
