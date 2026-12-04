@@ -2,6 +2,18 @@
 
 Deploy FortiAIOps to AWS, Azure, or both from this folder. Each cloud has an independent `"yes"` / `"no"` switch. The project creates separate networks and a public IP for each enabled VM. It creates no DNS records or cross-cloud connection.
 
+## AWS CloudFormation deployment
+
+To deploy a separate AWS lab, extract the verified project ZIP. In the CloudFormation console, select the AWS region containing your FortiAIOps AMI and EC2 key pair. Choose **Create stack**, then **Upload a template file**, and select [AWS/FortiAIOps_CloudFormation.yaml](AWS/FortiAIOps_CloudFormation.yaml).
+
+1. Enter a stack name, the regional FortiAIOps AMI ID, the existing key-pair name and your trusted management IPv4 CIDR. For a single workstation use its public IPv4 with `/32`. If using CloudShell, supply the address of the workstation or VPN from which you will open the appliance.
+2. Review the lab defaults in the table below. The stack selects the second available standard Availability Zone. TCP 22 and 443 accept connections from the management CIDR, UDP 514 and 4013 accept IPv4 senders, and outbound IPv4 is unrestricted. The template uses `_CF_FortiAIOps_` in resource names.
+3. Review the resources and acknowledge IAM role creation. A stack helper resolves the AMI root device and VPC main route table, clears the default security group's rules and labels the individual disks. The appliance uses the dedicated security group. Choose **Submit** when ready.
+4. After **CREATE_COMPLETE**, open **Outputs → ApplianceURL**. For the FortiAIOps 3.x image, sign in as `admin` with the physical ID of **Appliance** from the **Resources** tab and change the password. Custom images can have different first-login credentials.
+5. To retire this lab, save any required appliance data, then delete this stack in CloudFormation. Deleting the stack terminates the appliance, deletes both disks and releases its Elastic IP.
+
+CloudFormation owns this lab for its lifetime. Use stack change sets for updates. Changes requiring instance replacement can require a fresh stack because the primary ENI is exclusive to one instance. Terraform deployments have their own state and lifecycle.
+
 ## Before you start
 
 - Install [Terraform](https://developer.hashicorp.com/terraform/install), version 1.6.2 or later within the 1.x series. Retain `.terraform.lock.hcl`; it pins AWS 6.18.0, AzAPI 2.13.0, and HTTP 3.5.0.

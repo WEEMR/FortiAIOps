@@ -1,0 +1,342 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Deploy one FortiAIOps appliance in an isolated AWS VPC with an Elastic IP.
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Appliance and access}
+        Parameters: [FortiAIOpsAmi, KeyPairName, ManagementCIDR, NamePrefix, InstanceType]
+      - Label: {default: IPv4 network}
+        Parameters: [VpcCIDR, SubnetCIDR, PrivateIP]
+
+Parameters:
+  FortiAIOpsAmi:
+    Type: AWS::EC2::Image::Id
+    Description: FortiAIOps EBS-backed AMI accessible to this account in this region.
+  KeyPairName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Existing EC2 key pair in the stack region.
+  ManagementCIDR:
+    Type: String
+    Description: Trusted public IPv4 CIDR for SSH and HTTPS. Use /32 for one address.
+    AllowedPattern: '(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[1-9]|[12][0-9]|3[0-2])'
+  NamePrefix:
+    Type: String
+    Default: fortilab
+    AllowedPattern: '[A-Za-z0-9][A-Za-z0-9_-]{0,62}'
+    Description: Prefix for appliance resource names and owner tags.
+  InstanceType:
+    Type: String
+    Default: c6a.2xlarge
+    Description: EC2 instance type compatible with the AMI in the selected region.
+  VpcCIDR:
+    Type: String
+    Default: 10.250.17.0/24
+    Description: IPv4 CIDR for the new dedicated VPC.
+  SubnetCIDR:
+    Type: String
+    Default: 10.250.17.0/24
+    Description: Public subnet IPv4 CIDR inside the VPC.
+  PrivateIP:
+    Type: String
+    Default: 10.250.17.10
+    Description: Available primary IPv4 address inside the subnet.
+
+Resources:
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCIDR
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_VPC'}
+        - {Key: Resources_Owner, Value: !Ref NamePrefix}
+  Gateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_IGW'}
+        - {Key: Resources_Owner, Value: !Ref NamePrefix}
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref Gateway
+      VpcId: !Ref VPC
+
+  # EC2 creates the main route table and default security group with the VPC.
+  # Discover their IDs and the AMI's actual root device before launching EC2.
+  HelperRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadApplianceMetadata
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeAvailabilityZones
+                  - ec2:DescribeImages
+                  - ec2:DescribeInstances
+                  - ec2:DescribeRouteTables
+                  - ec2:DescribeSecurityGroups
+                Resource: '*'
+  Helper:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Handler: index.handler
+      Timeout: 90
+      Role: !GetAtt HelperRole.Arn
+      Code:
+        ZipFile: |
+          import ipaddress
+          import time
+          from botocore.exceptions import ClientError
+          import boto3
+          import cfnresponse
+
+          def discover(ec2, p):
+              vpc = ipaddress.IPv4Network(p["VpcCIDR"])
+              subnet = ipaddress.IPv4Network(p["SubnetCIDR"])
+              address = ipaddress.IPv4Address(p["PrivateIP"])
+              management = ipaddress.IPv4Network(p["ManagementCIDR"], strict=False)
+              if not management.prefixlen:
+                  raise ValueError("ManagementCIDR must restrict SSH and HTTPS.")
+              if not subnet.subnet_of(vpc) or not 16 <= vpc.prefixlen <= subnet.prefixlen <= 28:
+                  raise ValueError("Use a /16 to /28 IPv4 VPC and a subnet inside it.")
+              if address not in subnet or int(address) - int(subnet.network_address) < 4 or address == subnet.broadcast_address:
+                  raise ValueError("PrivateIP must be an assignable IPv4 address in SubnetCIDR.")
+              image, = ec2.describe_images(ImageIds=[p["ImageId"]])["Images"]
+              if image["RootDeviceType"] != "ebs":
+                  raise ValueError("The FortiAIOps AMI must be EBS-backed.")
+              root = image["RootDeviceName"]
+              if root == "/dev/sdb":
+                  raise ValueError("The AMI root device conflicts with the FortiAIOps data disk.")
+              zones = sorted(z["ZoneName"] for z in ec2.describe_availability_zones(Filters=[
+                  {"Name": "state", "Values": ["available"]},
+                  {"Name": "zone-type", "Values": ["availability-zone"]},
+              ])["AvailabilityZones"])
+              if len(zones) < 2:
+                  raise ValueError("This stack requires two available zones in the selected region.")
+              tables = ec2.describe_route_tables(Filters=[
+                  {"Name": "vpc-id", "Values": [p["VpcId"]]},
+                  {"Name": "association.main", "Values": ["true"]},
+              ])["RouteTables"]
+              if not tables:
+                  raise Pending("The new VPC main route table is not visible yet.")
+              table, = tables
+              return {"Zone": zones[1], "RootDevice": root, "MainTable": table["RouteTableId"]}
+
+          def tag(ec2, resource, name, **extra):
+              tags = {"Name": name, **extra}
+              ec2.create_tags(Resources=[resource], Tags=[{"Key": k, "Value": v} for k, v in tags.items()])
+
+          def configure_network(ec2, p):
+              group_id = p["DefaultGroup"]
+              group, = ec2.describe_security_groups(GroupIds=[group_id])["SecurityGroups"]
+              if group["VpcId"] != p["VpcId"] or group["GroupName"] != "default":
+                  raise ValueError("Expected the stack VPC's default security group.")
+              if group["IpPermissions"]:
+                  ec2.revoke_security_group_ingress(GroupId=group_id, IpPermissions=group["IpPermissions"])
+              if group["IpPermissionsEgress"]:
+                  ec2.revoke_security_group_egress(GroupId=group_id, IpPermissions=group["IpPermissionsEgress"])
+              tag(ec2, group_id, p["Prefix"] + "_CF_FortiAIOps_Default_NSG", Owner=p["Prefix"])
+              tag(ec2, p["MainTable"], p["Prefix"] + "_CF_FortiAIOps_RT", Owner=p["Prefix"])
+
+          def tag_disks(ec2, p):
+              reservations = ec2.describe_instances(InstanceIds=[p["InstanceId"]])["Reservations"]
+              if not reservations or not reservations[0]["Instances"]:
+                  raise Pending("The appliance is not visible yet.")
+              instance, = reservations[0]["Instances"]
+              volumes = {d["DeviceName"]: d["Ebs"]["VolumeId"] for d in instance["BlockDeviceMappings"] if "Ebs" in d}
+              if instance["RootDeviceName"] not in volumes or "/dev/sdb" not in volumes:
+                  raise Pending("The appliance disk mappings are not visible yet.")
+              for device, suffix in [(instance["RootDeviceName"], "OS_Disk"), ("/dev/sdb", "Data_Disk")]:
+                  tag(ec2, volumes[device], p["Prefix"] + "_CF_FortiAIOps_" + suffix)
+
+          class Pending(Exception):
+              pass
+
+          def run(operation, ec2, props):
+              # IAM permissions and new EC2 metadata may take time to propagate.
+              for delay in (1, 2, 4, 8, 12, 0):
+                  try:
+                      return operation(ec2, props) or {}
+                  except ClientError as exc:
+                      code = exc.response["Error"]["Code"]
+                      if not delay or code not in {"UnauthorizedOperation", "AccessDenied", "AccessDeniedException",
+                                                   "InvalidGroup.NotFound", "InvalidRouteTableID.NotFound",
+                                                   "InvalidInstanceID.NotFound", "InvalidVolume.NotFound",
+                                                   "InvalidPermission.NotFound"}:
+                          raise
+                  except Pending:
+                      if not delay:
+                          raise
+                  time.sleep(delay)
+
+          def handler(event, context):
+              physical = event.get("PhysicalResourceId") or event["StackId"] + "/" + event["LogicalResourceId"]
+              result, status, reason = {}, cfnresponse.SUCCESS, None
+              try:
+                  if event["RequestType"] != "Delete":
+                      ec2 = boto3.client("ec2")
+                      props = event["ResourceProperties"]
+                      operation = {"Custom::ApplianceMetadata": discover,
+                                   "Custom::VpcDefaults": configure_network,
+                                   "Custom::DiskNames": tag_disks}[event["ResourceType"]]
+                      result = run(operation, ec2, props)
+              except Exception as exc:
+                  status, reason = cfnresponse.FAILED, str(exc)[:600]
+              cfnresponse.send(event, context, status, result, physical, reason=reason)
+
+  MetadataLookup:
+    Type: Custom::ApplianceMetadata
+    Properties:
+      ServiceToken: !GetAtt Helper.Arn
+      ServiceTimeout: 120
+      ImageId: !Ref FortiAIOpsAmi
+      VpcId: !Ref VPC
+      VpcCIDR: !Ref VpcCIDR
+      SubnetCIDR: !Ref SubnetCIDR
+      PrivateIP: !Ref PrivateIP
+      ManagementCIDR: !Ref ManagementCIDR
+  HelperWrites:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: ConfigureStackResources
+      Roles: [!Ref HelperRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [ec2:RevokeSecurityGroupIngress, ec2:RevokeSecurityGroupEgress, ec2:CreateTags]
+            Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${VPC.DefaultSecurityGroup}'
+          - Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/${MetadataLookup.MainTable}'
+          - Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*'
+            Condition:
+              StringEquals:
+                ec2:ResourceTag/FortiAIOpsStack: !Ref AWS::StackId
+              ForAllValues:StringEquals:
+                aws:TagKeys: [Name]
+  VpcDefaults:
+    Type: Custom::VpcDefaults
+    DependsOn: HelperWrites
+    Properties:
+      ServiceToken: !GetAtt Helper.Arn
+      ServiceTimeout: 120
+      Prefix: !Ref NamePrefix
+      VpcId: !Ref VPC
+      DefaultGroup: !GetAtt VPC.DefaultSecurityGroup
+      MainTable: !GetAtt MetadataLookup.MainTable
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref SubnetCIDR
+      AvailabilityZone: !GetAtt MetadataLookup.Zone
+      Tags:
+        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_Subnet'}
+        - {Key: Owner, Value: !Ref NamePrefix}
+  InternetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !GetAtt MetadataLookup.MainTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref Gateway
+  SubnetRouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subnet
+      RouteTableId: !GetAtt MetadataLookup.MainTable
+  ApplianceGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub '${NamePrefix}_CF_FortiAIOps_NSG'
+      GroupDescription: FortiAIOps management and telemetry access
+      VpcId: !Ref VPC
+      Tags:
+        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_NSG'}
+        - {Key: Owner, Value: !Ref NamePrefix}
+      SecurityGroupIngress:
+        - {Description: SSH from management source, IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref ManagementCIDR}
+        - {Description: HTTPS from management source, IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: !Ref ManagementCIDR}
+        - {Description: FortiAIOps syslog, IpProtocol: udp, FromPort: 514, ToPort: 514, CidrIp: 0.0.0.0/0}
+        - {Description: FortiAIOps telemetry, IpProtocol: udp, FromPort: 4013, ToPort: 4013, CidrIp: 0.0.0.0/0}
+      SecurityGroupEgress:
+        - {Description: FortiAIOps outbound access, IpProtocol: '-1', CidrIp: 0.0.0.0/0}
+  ManagementInterface:
+    Type: AWS::EC2::NetworkInterface
+    Properties:
+      Description: FortiAIOps
+      SubnetId: !Ref Subnet
+      GroupSet: [!Ref ApplianceGroup]
+      PrivateIpAddress: !Ref PrivateIP
+      Tags:
+        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_NIC'}
+        - {Key: Owner, Value: !Ref NamePrefix}
+  Appliance:
+    Type: AWS::EC2::Instance
+    DependsOn: [VpcDefaults, InternetRoute, SubnetRouteTable]
+    Properties:
+      ImageId: !Ref FortiAIOpsAmi
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyPairName
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          NetworkInterfaceId: !Ref ManagementInterface
+      BlockDeviceMappings:
+        - DeviceName: !GetAtt MetadataLookup.RootDevice
+          Ebs: {VolumeType: gp2, VolumeSize: 17, DeleteOnTermination: true}
+        - DeviceName: /dev/sdb
+          Ebs: {VolumeType: gp2, VolumeSize: 100, DeleteOnTermination: true}
+      PropagateTagsToVolumeOnCreation: true
+      Tags:
+        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_VM'}
+        - {Key: hostname, Value: FortiAIOps}
+        - {Key: FortiAIOpsStack, Value: !Ref 'AWS::StackId'}
+  DiskNames:
+    Type: Custom::DiskNames
+    Properties:
+      ServiceToken: !GetAtt Helper.Arn
+      ServiceTimeout: 120
+      Prefix: !Ref NamePrefix
+      InstanceId: !Ref Appliance
+  ElasticAddress:
+    Type: AWS::EC2::EIP
+    DependsOn: AttachGateway
+    Properties:
+      Domain: vpc
+      Tags:
+        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_PIP'}
+        - {Key: Owner, Value: !Ref NamePrefix}
+  AssociateAddress:
+    Type: AWS::EC2::EIPAssociation
+    DependsOn: Appliance
+    Properties:
+      AllocationId: !GetAtt ElasticAddress.AllocationId
+      NetworkInterfaceId: !Ref ManagementInterface
+
+Outputs:
+  ApplianceURL:
+    Description: FortiAIOps HTTPS console
+    Value: !Sub 'https://${ElasticAddress}/'
+  PublicIP:
+    Value: !Ref ElasticAddress
+  PrivateIP:
+    Value: !GetAtt ManagementInterface.PrimaryPrivateIpAddress
+  Username:
+    Value: admin
+  InitialLogin:
+    Value: For FortiAIOps 3.x, use the physical ID of Appliance on the stack Resources tab as the initial password. Change it on first login.
