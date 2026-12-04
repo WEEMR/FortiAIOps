@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.4
+release_version=2026-12-04.5
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
 reviewed_templates=(
@@ -201,7 +201,6 @@ create_lab() {
         field 'Per hour' "$hourly"
         field 'Per day (24 hours)' "$daily"
         note 'EC2, gp3 storage and one public IPv4.'
-        note 'Excludes surplus CPU credits, transfer, licensing and tax.'
         if [[ $region != us-east-1 ]]; then note "Rates in $region may differ."; fi
 
         printf '\n'
@@ -209,7 +208,7 @@ create_lab() {
         option 2 'Cancel'
         option 3 'Change network settings'
         printf '\n'
-        choice=$(prompt 'Review choice') || choice=2
+        choice=$(prompt 'Review choice' 1) || choice=2
         case "$choice" in
             1) break ;;
             2)
@@ -373,7 +372,7 @@ while true; do
         option 3 'Destroy'
         option 0 'Exit'
         printf '\n'
-        choice=$(prompt 'Selection') || exit 0
+        choice=$(prompt 'Selection' 1) || exit 0
         case "$choice" in
             1) selected=create ;; 2) selected=verify ;; 3) selected=destroy ;; 0) exit 0 ;;
             *) printf 'Choose 1, 2, 3 or 0.\n'; continue ;;
