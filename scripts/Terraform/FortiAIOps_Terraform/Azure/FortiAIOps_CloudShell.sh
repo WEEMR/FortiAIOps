@@ -36,7 +36,8 @@ if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
 fi
 
 heading() { printf '\n%s%s%s\n' "$heading_color" "$1" "$reset"; }
-field()   { printf '  %-22s %s%s%s\n' "$1" "${3:-}" "$2" "${3:+$reset}"; }
+field_width=22
+field()   { printf '  %-*s %s%s%s\n' "$field_width" "$1" "${3:-}" "$2" "${3:+$reset}"; }
 option()  { printf '  %s%s)%s %s\n' "$prompt_color" "$1" "$reset" "$2"; }
 note()    { printf '  %s%s%s\n' "$quiet_color" "$1" "$reset"; }
 success() { printf '\n%s%s%s\n' "$success_color" "$1" "$reset"; }
@@ -355,7 +356,7 @@ create_lab() {
     lookup_target
     local management=$create_ip vnet=10.250.17.0/24 subnet=10.250.17.0/24 private_ip=10.250.17.10
     local version instance name choice codes
-    local admin_user
+    local field_width=24 admin_user
     admin_user=$(printf '%s' "$username" | tr 'A-Z' 'a-z')
     case $admin_user in
         administrator|admin|user|user1|test|user2|test1|user3|admin1|a|actuser|adm|admin2|aspnet|backup|console|david|guest|john|owner|root|server|sql|support|sys|test2|test3|user4|user5|video)
@@ -381,9 +382,11 @@ create_lab() {
         field 'SSH / HTTPS source' "$management/32" "$value_color"
         field 'Other resources' 'NIC, NSG, static Standard public IPv4'
         heading 'Estimated cost (East US, USD)'
-        field 'Per hour / per 24 hours' '$0.36 / $8.59'
-        printf '  Linux PAYG VM, IPv4, 16 GiB estimated OS and 100 GiB data disk.\n'
-        [[ $region == eastus ]] || printf '  Rates in %s may differ.\n' "$region"
+        field 'Per hour' '$0.36'
+        field 'Per day (24 hours)' '$8.59'
+        note 'Pay-as-you-go VM, one public IPv4 and two Standard SSDs.'
+        note 'Disk estimate uses 16 GiB for the OS and 100 GiB for data.'
+        if [[ $region != eastus ]]; then note "Rates in $region may differ."; fi
         printf '\n'
         option 1 'Create'
         option 2 'Cancel'
