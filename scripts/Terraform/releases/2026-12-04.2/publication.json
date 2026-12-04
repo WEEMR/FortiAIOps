@@ -1,0 +1,266 @@
+{
+  "files": {
+    "FortiAIOps_MultiCloud_Terraform.zip": {
+      "sha256": "0381e97c839cdba52903e9c9f01d1fdc5f315adb8ea6430204636bb3464e3665",
+      "size": 36653
+    },
+    "FortiAIOps_Terraform/.gitignore": {
+      "sha256": "a04e55bc1081d40bc1f4b8a4cdb6434acc05db23a5130fbca5a8eb48836a2508",
+      "size": 203
+    },
+    "FortiAIOps_Terraform/.terraform.lock.hcl": {
+      "sha256": "d495274e9695bcbaf68cb1debf61ee66d511b6b018a1719db5599797b197ec1a",
+      "size": 3626
+    },
+    "FortiAIOps_Terraform/AWS/AWS_FortiAIOps.tf": {
+      "sha256": "437dc296a65b4f7dfc7d7094e5774ce4484db7f4d8535f529c6c887fc94d44a9",
+      "size": 2863
+    },
+    "FortiAIOps_Terraform/AWS/AWS_Public_IPs.tf": {
+      "sha256": "2529ed4e77432005a3763dfd021e8838f54dceaaa54972cfbbd6ec8f57db77a0",
+      "size": 451
+    },
+    "FortiAIOps_Terraform/AWS/AWS_VPC.tf": {
+      "sha256": "e8d242d21aef3029e52166712eeed8ea53987e61f135380d5cc79d101698af1f",
+      "size": 6182
+    },
+    "FortiAIOps_Terraform/AWS/FortiAIOps_CloudFormation.yaml": {
+      "sha256": "a220745172c2a56231ed51f7c1b2b9a74b8146f4666fd0bf515eb8ae29c7c8d8",
+      "size": 18822
+    },
+    "FortiAIOps_Terraform/AWS/FortiAIOps_CloudShell.sh": {
+      "sha256": "ffb446c1bf8635c4c0ac7ad331c5808ee93b14052bc5037ece9f86d3c2c650ce",
+      "size": 13786
+    },
+    "FortiAIOps_Terraform/AWS/output.tf": {
+      "sha256": "be8cb943216539cf1ce1876ca9ff0c5cc47423e8b45334848a27e9a62f00f591",
+      "size": 686
+    },
+    "FortiAIOps_Terraform/AWS/provider.tf": {
+      "sha256": "731ab42e4f3cfebaf77bf294f1f67b957c165a98fb9cfdf6ccadf34bf78cae05",
+      "size": 152
+    },
+    "FortiAIOps_Terraform/AWS/variables.tf": {
+      "sha256": "4092e1e44a24516ebbe10e6f96e8ca66c636ffce2ee482f7358d5e5bf712a60c",
+      "size": 1329
+    },
+    "FortiAIOps_Terraform/Azure/Azure_FortiAIOps.tf": {
+      "sha256": "ff9137368159be9befae4ff4fcab4c92225289b7cbe3f755913fce6bb1276f56",
+      "size": 4738
+    },
+    "FortiAIOps_Terraform/Azure/Azure_Networking.tf": {
+      "sha256": "24adc029d680e1c541691f6e02bc4b6398416ca450f050af3473f67541248e44",
+      "size": 5625
+    },
+    "FortiAIOps_Terraform/Azure/Azure_Public_IPs.tf": {
+      "sha256": "ab82694c9d90f391477c035adb1acdf50dc01cf3e429eb9d148bd6533aae6829",
+      "size": 674
+    },
+    "FortiAIOps_Terraform/Azure/output.tf": {
+      "sha256": "f6d2f38c5e01981b69364756b27ff4865a1ca7ddbf3b91ae4569da9693cbd5f4",
+      "size": 485
+    },
+    "FortiAIOps_Terraform/Azure/provider.tf": {
+      "sha256": "082f953cd50cfdc148e87c604e5ca370592a06b9a8a13859106ff24a11db29bf",
+      "size": 154
+    },
+    "FortiAIOps_Terraform/Azure/variables.tf": {
+      "sha256": "4fe025ce3bc204327182eb4788df0d69fcb36cb8e5c03913465ba512713c2bcc",
+      "size": 1518
+    },
+    "FortiAIOps_Terraform/README.md": {
+      "sha256": "ffadba390f9d934a3cf040239089553ab6a6c289590b76f8815e2acff7d5e2d3",
+      "size": 12762
+    },
+    "FortiAIOps_Terraform/Shared_Resources/Management_Access.tf": {
+      "sha256": "4b9b6f5abe634090a700345686520702e533e45c4cde47da0c521a8339a58639",
+      "size": 916
+    },
+    "FortiAIOps_Terraform/Shared_Resources/User_Input.auto.tfvars.example": {
+      "sha256": "d03767dd26fe7d815476d48a205f85364bfa77b63039fe41ceb2d6d7d2ac3bfb",
+      "size": 3795
+    },
+    "FortiAIOps_Terraform/Shared_Resources/main.tf": {
+      "sha256": "f2b40210ab3efd9cd56e4a5c786f92d5cb4731e683573178777c26258d6aa41c",
+      "size": 1398
+    },
+    "FortiAIOps_Terraform/Shared_Resources/output.tf": {
+      "sha256": "e49607acadde7923a83b5b1b50dff3f841b7585ea5dec86e5381ad4139f48021",
+      "size": 558
+    },
+    "FortiAIOps_Terraform/Shared_Resources/provider.tf": {
+      "sha256": "0974b0bce8cc24450e6094c93419634c0e78baa272dba61e03f967a9d9e58241",
+      "size": 1470
+    },
+    "FortiAIOps_Terraform/Shared_Resources/variables.tf": {
+      "sha256": "1d4ee56ad10220478ff675c05ee3c81115d0ff1816a0ee9ba6609d113d46c266",
+      "size": 3135
+    },
+    "FortiAIOps_Terraform/User_Input.auto.tfvars": {
+      "sha256": "c26f3a0b3e38aa96614ed23ac38bb22b3eaad71b17293c8ba06f81bb3f102850",
+      "size": 3765
+    },
+    "FortiAIOps_Terraform/main.tf": {
+      "sha256": "9122960af196942d4d9aa506ea126c84d0951db9e3621e6f56abf42167df9324",
+      "size": 3295
+    },
+    "FortiAIOps_Terraform/variables.tf": {
+      "sha256": "9678fa26f7cccc62c62ebbf5dc9545a80c5c71673d82307dca2fdc2f1c6438e9",
+      "size": 4346
+    },
+    "SHA256SUMS": {
+      "sha256": "dbc482841ecfb5d45caf1d0c888a09463ab2af6123ce893a77ab28e472530867",
+      "size": 2947
+    },
+    "_stable/scripts/Terraform/FortiAIOps_MultiCloud_Terraform.zip": {
+      "sha256": "0381e97c839cdba52903e9c9f01d1fdc5f315adb8ea6430204636bb3464e3665",
+      "size": 36653
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/.gitignore": {
+      "sha256": "a04e55bc1081d40bc1f4b8a4cdb6434acc05db23a5130fbca5a8eb48836a2508",
+      "size": 203
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/.terraform.lock.hcl": {
+      "sha256": "d495274e9695bcbaf68cb1debf61ee66d511b6b018a1719db5599797b197ec1a",
+      "size": 3626
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/AWS_FortiAIOps.tf": {
+      "sha256": "437dc296a65b4f7dfc7d7094e5774ce4484db7f4d8535f529c6c887fc94d44a9",
+      "size": 2863
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/AWS_Public_IPs.tf": {
+      "sha256": "2529ed4e77432005a3763dfd021e8838f54dceaaa54972cfbbd6ec8f57db77a0",
+      "size": 451
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/AWS_VPC.tf": {
+      "sha256": "e8d242d21aef3029e52166712eeed8ea53987e61f135380d5cc79d101698af1f",
+      "size": 6182
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/FortiAIOps_CloudFormation.yaml": {
+      "sha256": "a220745172c2a56231ed51f7c1b2b9a74b8146f4666fd0bf515eb8ae29c7c8d8",
+      "size": 18822
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/FortiAIOps_CloudShell.sh": {
+      "sha256": "ffb446c1bf8635c4c0ac7ad331c5808ee93b14052bc5037ece9f86d3c2c650ce",
+      "size": 13786
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/output.tf": {
+      "sha256": "be8cb943216539cf1ce1876ca9ff0c5cc47423e8b45334848a27e9a62f00f591",
+      "size": 686
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/provider.tf": {
+      "sha256": "731ab42e4f3cfebaf77bf294f1f67b957c165a98fb9cfdf6ccadf34bf78cae05",
+      "size": 152
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/variables.tf": {
+      "sha256": "4092e1e44a24516ebbe10e6f96e8ca66c636ffce2ee482f7358d5e5bf712a60c",
+      "size": 1329
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/Azure_FortiAIOps.tf": {
+      "sha256": "ff9137368159be9befae4ff4fcab4c92225289b7cbe3f755913fce6bb1276f56",
+      "size": 4738
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/Azure_Networking.tf": {
+      "sha256": "24adc029d680e1c541691f6e02bc4b6398416ca450f050af3473f67541248e44",
+      "size": 5625
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/Azure_Public_IPs.tf": {
+      "sha256": "ab82694c9d90f391477c035adb1acdf50dc01cf3e429eb9d148bd6533aae6829",
+      "size": 674
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/output.tf": {
+      "sha256": "f6d2f38c5e01981b69364756b27ff4865a1ca7ddbf3b91ae4569da9693cbd5f4",
+      "size": 485
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/provider.tf": {
+      "sha256": "082f953cd50cfdc148e87c604e5ca370592a06b9a8a13859106ff24a11db29bf",
+      "size": 154
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/variables.tf": {
+      "sha256": "4fe025ce3bc204327182eb4788df0d69fcb36cb8e5c03913465ba512713c2bcc",
+      "size": 1518
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/README.md": {
+      "sha256": "ffadba390f9d934a3cf040239089553ab6a6c289590b76f8815e2acff7d5e2d3",
+      "size": 12762
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/Management_Access.tf": {
+      "sha256": "4b9b6f5abe634090a700345686520702e533e45c4cde47da0c521a8339a58639",
+      "size": 916
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/User_Input.auto.tfvars.example": {
+      "sha256": "d03767dd26fe7d815476d48a205f85364bfa77b63039fe41ceb2d6d7d2ac3bfb",
+      "size": 3795
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/main.tf": {
+      "sha256": "f2b40210ab3efd9cd56e4a5c786f92d5cb4731e683573178777c26258d6aa41c",
+      "size": 1398
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/output.tf": {
+      "sha256": "e49607acadde7923a83b5b1b50dff3f841b7585ea5dec86e5381ad4139f48021",
+      "size": 558
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/provider.tf": {
+      "sha256": "0974b0bce8cc24450e6094c93419634c0e78baa272dba61e03f967a9d9e58241",
+      "size": 1470
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/variables.tf": {
+      "sha256": "1d4ee56ad10220478ff675c05ee3c81115d0ff1816a0ee9ba6609d113d46c266",
+      "size": 3135
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/User_Input.auto.tfvars": {
+      "sha256": "c26f3a0b3e38aa96614ed23ac38bb22b3eaad71b17293c8ba06f81bb3f102850",
+      "size": 3765
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/main.tf": {
+      "sha256": "9122960af196942d4d9aa506ea126c84d0951db9e3621e6f56abf42167df9324",
+      "size": 3295
+    },
+    "_stable/scripts/Terraform/FortiAIOps_Terraform/variables.tf": {
+      "sha256": "9678fa26f7cccc62c62ebbf5dc9545a80c5c71673d82307dca2fdc2f1c6438e9",
+      "size": 4346
+    },
+    "_stable/scripts/Terraform/SHA256SUMS": {
+      "sha256": "dbc482841ecfb5d45caf1d0c888a09463ab2af6123ce893a77ab28e472530867",
+      "size": 2947
+    },
+    "manifest.json": {
+      "sha256": "9ce405000cf40d03955f29d7af20c8a48e6f169a2d34b097cba4cbc0a4abf7c3",
+      "size": 4601
+    }
+  },
+  "repository": "WEEMR/FortiAIOps",
+  "schema_version": 1,
+  "stable_files": {
+    "scripts/Terraform/FortiAIOps_MultiCloud_Terraform.zip": "_stable/scripts/Terraform/FortiAIOps_MultiCloud_Terraform.zip",
+    "scripts/Terraform/FortiAIOps_Terraform/.gitignore": "_stable/scripts/Terraform/FortiAIOps_Terraform/.gitignore",
+    "scripts/Terraform/FortiAIOps_Terraform/.terraform.lock.hcl": "_stable/scripts/Terraform/FortiAIOps_Terraform/.terraform.lock.hcl",
+    "scripts/Terraform/FortiAIOps_Terraform/AWS/AWS_FortiAIOps.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/AWS_FortiAIOps.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/AWS/AWS_Public_IPs.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/AWS_Public_IPs.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/AWS/AWS_VPC.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/AWS_VPC.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/AWS/FortiAIOps_CloudFormation.yaml": "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/FortiAIOps_CloudFormation.yaml",
+    "scripts/Terraform/FortiAIOps_Terraform/AWS/FortiAIOps_CloudShell.sh": "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/FortiAIOps_CloudShell.sh",
+    "scripts/Terraform/FortiAIOps_Terraform/AWS/output.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/output.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/AWS/provider.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/provider.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/AWS/variables.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/AWS/variables.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/Azure/Azure_FortiAIOps.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/Azure_FortiAIOps.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/Azure/Azure_Networking.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/Azure_Networking.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/Azure/Azure_Public_IPs.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/Azure_Public_IPs.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/Azure/output.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/output.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/Azure/provider.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/provider.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/Azure/variables.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Azure/variables.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/README.md": "_stable/scripts/Terraform/FortiAIOps_Terraform/README.md",
+    "scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/Management_Access.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/Management_Access.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/User_Input.auto.tfvars.example": "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/User_Input.auto.tfvars.example",
+    "scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/main.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/main.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/output.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/output.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/provider.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/provider.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/variables.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/Shared_Resources/variables.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/User_Input.auto.tfvars": "_stable/scripts/Terraform/FortiAIOps_Terraform/User_Input.auto.tfvars",
+    "scripts/Terraform/FortiAIOps_Terraform/main.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/main.tf",
+    "scripts/Terraform/FortiAIOps_Terraform/variables.tf": "_stable/scripts/Terraform/FortiAIOps_Terraform/variables.tf",
+    "scripts/Terraform/SHA256SUMS": "_stable/scripts/Terraform/SHA256SUMS"
+  },
+  "tag": "terraform-2026-12-04.2",
+  "version": "2026-12-04.2"
+}
