@@ -6,7 +6,7 @@ set -euo pipefail
 umask 077
 export AZURE_CORE_COLLECT_TELEMETRY=no AZURE_LOGGING_ENABLE_LOG_FILE=no
 export AZURE_CORE_ONLY_SHOW_ERRORS=yes
-release_version=2026-12-04.8
+release_version=2026-12-04.10
 template_sha=cb2cea71de8e401494db67b0299c4d4724a19e091be68c79206cf849203b45d8
 image=fortinet:fortinet-fortiaiops:fortinet_fortiaiops-vm
 family=FortiAIOps-Bicep-v1
@@ -51,10 +51,40 @@ except ValueError as exc:
 PY
 }
 azlab() { az "$@" --subscription "$subscription" --only-show-errors; }
-lookup_target() {
+prompt_identity() {
     region=$(prompt 'Azure region' "$region")
-    [[ $region =~ ^[a-z][a-z0-9]{1,31}$ ]] || fail 'Enter the Azure region identifier, for example eastus.'
     username=$(prompt 'Username' "${username:-$guide_username}")
+}
+choose_create_settings() {
+    local choice
+    username=${username:-$guide_username}
+    create_ip=$guide_ip
+    if [[ -n $username && -n $create_ip ]]; then
+        heading 'Create settings'
+        field 'Azure region' "$region"
+        field 'Username' "$username"
+        field 'Public IPv4' "$create_ip"
+        printf '\n  1) Continue\n  2) Edit settings\n'
+        while true; do
+            choice=$(prompt 'Use these settings' 1) || fail 'Create cancelled.'
+            case $choice in
+                1) return ;;
+                2) break ;;
+                *) printf 'Choose 1 or 2.\n' ;;
+            esac
+        done
+    fi
+    prompt_identity
+    create_ip=$(prompt 'Public IPv4' "$create_ip")
+}
+lookup_target() {
+    if [[ $selected == create ]]; then
+        choose_create_settings
+        create_ip=$(public_ip "$create_ip")
+    else
+        prompt_identity
+    fi
+    [[ $region =~ ^[a-z][a-z0-9]{1,31}$ ]] || fail 'Enter the Azure region identifier, for example eastus.'
     [[ $username =~ ^[A-Za-z][A-Za-z0-9]{0,23}$ ]] || fail 'Use 1–24 letters or digits, starting with a letter.'
     account=$(az account show --only-show-errors -o json)
     subscription=$(jq -er 'select(.state=="Enabled" and .environmentName=="AzureCloud") | .id' <<<"$account")
@@ -152,7 +182,7 @@ secure_parameters() {
         fail 'Use 12–72 characters with at least three of uppercase, lowercase, digits and symbols.'
 }
 create_lab() {
-    local management vnet=10.250.17.0/24 subnet=10.250.17.0/24 private_ip=10.250.17.10
+    local management=$create_ip vnet=10.250.17.0/24 subnet=10.250.17.0/24 private_ip=10.250.17.10
     local version instance name choice
     local admin_user
     admin_user=$(printf '%s' "$username" | tr 'A-Z' 'a-z')
@@ -161,8 +191,6 @@ create_lab() {
             fail 'Azure reserves that VM provisioning username. Choose another lab username.' ;;
     esac
     get_template
-    management=$(prompt 'Public IPv4' "$guide_ip")
-    management=$(public_ip "$management")
     prerequisites
     create_scope
     instance=$(python3 -c 'import uuid; print(uuid.uuid4())')

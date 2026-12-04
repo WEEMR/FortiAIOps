@@ -2,8 +2,8 @@
   "edition": "terraform",
   "files": {
     "FortiAIOps_MultiCloud_Terraform.zip": {
-      "sha256": "dea6a98155aa3b7fd6f9372ea65392cd52640bd9117bd6583bb336c8f643c3bc",
-      "size": 52571
+      "sha256": "b17a3c38fb81fc75eb2c7b6d5f02d0df03d885e47ff026e61c619261dd453284",
+      "size": 52776
     },
     "FortiAIOps_Terraform/.gitignore": {
       "sha256": "a04e55bc1081d40bc1f4b8a4cdb6434acc05db23a5130fbca5a8eb48836a2508",
@@ -70,8 +70,8 @@
       "size": 4645
     },
     "FortiAIOps_Terraform/Azure/FortiAIOps_CloudShell.sh": {
-      "sha256": "ed74f1f697ecbad2f3561e75b9395e1e7f8320535ddb4bee785f98f531500942",
-      "size": 21272
+      "sha256": "2df818bafbc923e16202ec2232bb3d19e14f0e45f027861f531430fb634b7d4f",
+      "size": 22078
     },
     "FortiAIOps_Terraform/Azure/output.tf": {
       "sha256": "f6d2f38c5e01981b69364756b27ff4865a1ca7ddbf3b91ae4569da9693cbd5f4",
@@ -86,8 +86,8 @@
       "size": 1518
     },
     "FortiAIOps_Terraform/README.md": {
-      "sha256": "3c51e153e9b905749526cf26a289d13a6ff859abfb97142f455f20a16164bed4",
-      "size": 15879
+      "sha256": "4589b5396a4b5ea103032f7b683edc5177596b7934e4f235da5b6abee3f8c538",
+      "size": 16092
     },
     "FortiAIOps_Terraform/Shared_Resources/Management_Access.tf": {
       "sha256": "4b9b6f5abe634090a700345686520702e533e45c4cde47da0c521a8339a58639",
@@ -126,10 +126,10 @@
       "size": 4346
     },
     "SHA256SUMS": {
-      "sha256": "14bb954144381eb5b8e9762ad75438921a1a65b43a43e53f678e40b72becb4b3",
+      "sha256": "9a0902d13b602aef2f7057a7baab0f09b682865e18bf6556c06278a7b52d1608",
       "size": 3404
     }
   },
   "schema_version": 1,
-  "version": "2026-12-04.9"
+  "version": "2026-12-04.10"
 }
