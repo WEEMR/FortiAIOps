@@ -11,6 +11,8 @@ release_version=2026-12-04.13
 template_sha=6c80db6c58189b7f2747fba4463047903b4d9856c0ef2f761439d5f3595db853
 image=fortinet:fortinet-fortiaiops:fortinet_fortiaiops-vm
 family=FortiAIOps-Bicep-v1
+# Azure stack APIs use lower camel case. Keep one display spelling across the lifecycle.
+stack_states='["Initializing","Creating","Validating","Waiting","Deploying","Running","Updating","UpdatingDenyAssignments","DeletingResources","Deleting","Canceling","Succeeded","Failed","Canceled"]'
 guide_username= guide_ip= username= region=eastus
 uuid_re='^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
 
@@ -262,7 +264,9 @@ submit_stack() {
         --tags "LabAccess=AzureRBAC" "Owner=$username" "ManagedBy=$family" "LabInstance=$instance" \
         --query 'properties.provisioningState || provisioningState' -o tsv </dev/null 2>&1); then
         # Only the selected service state can reach the progress renderer.
-        printf '%s\n' "$response" | jq -Rrs 'split("\n") | map(select(.=="Succeeded" or .=="Failed" or .=="Canceled")) | last // "Unconfirmed"'
+        printf '%s\n' "$response" | jq -Rrs --argjson states "$stack_states" '
+            [split("\n")[] | rtrimstr("\r") | ascii_downcase as $value |
+             $states[] | select(ascii_downcase == $value)] | last // "Unconfirmed"'
     else
         printf '%s' "$response" | create_error_codes >"$work/create-codes"
         printf 'Create failed\n'
@@ -271,6 +275,7 @@ submit_stack() {
 }
 stack_progress() {
     python3 -c '
+import json
 import os
 import select
 import shutil
@@ -278,7 +283,9 @@ import subprocess
 import sys
 import time
 
-subscription, stack = sys.argv[1:]
+subscription, stack, spellings = sys.argv[1:]
+states = {s.casefold(): s for s in json.loads(spellings)}
+terminal_states = {"Succeeded", "Failed", "Canceled"}
 term = os.getenv("TERM", "dumb")
 tty = sys.stdout.isatty() and term != "dumb" and "NO_COLOR" not in os.environ
 color = tty
@@ -297,9 +304,7 @@ def reported_state():
         reply = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=5)
     except subprocess.TimeoutExpired:
         return None
-    value = reply.stdout.strip()
-    states = ("Creating", "Validating", "Waiting", "Deploying", "Running", "Updating", "Succeeded", "Failed", "Canceled")
-    return value if reply.returncode == 0 and value in states else None
+    return states.get(reply.stdout.strip().casefold()) if reply.returncode == 0 else None
 
 def draw(state, elapsed, final):
     duration = f"{int(elapsed) // 60}:{int(elapsed) % 60:02d}"
@@ -317,7 +322,7 @@ def draw(state, elapsed, final):
             track = "".join(tint(fill * ((i + 1) * width // len(shades) - i * width // len(shades)), shade)
                             for i, shade in enumerate(shades))
         elif final:
-            track = tint(rail * width, "31")
+            track = tint(rail * width, "33" if state == "Unconfirmed" else "31")
         else:
             # This short traveling pulse indicates activity, not a percentage.
             size = min(5, width)
@@ -325,7 +330,8 @@ def draw(state, elapsed, final):
             position = travel - abs(int(elapsed * 2) % max(1, 2 * travel) - travel)
             pulse = "".join(tint(tip if i == size - 1 else fill, shades[i * len(shades) // size]) for i in range(size))
             track = tint(rail * position, "2") + pulse + tint(rail * (width - position - size), "2")
-        line = label + track + "  " + tint(state, "31" if final and state != "Succeeded" else "1;36") + "  " + duration
+        status_color = "33" if state == "Unconfirmed" else ("31" if final and state != "Succeeded" else "1;36")
+        line = label + track + "  " + tint(state, status_color) + "  " + duration
     print("\r\033[2K" + line, end="\n" if final else "", flush=True)
 
 state = "Submitting"
@@ -338,18 +344,19 @@ while True:
         last_report, next_report = state, now + 30
     if select.select([sys.stdin], [], [], 0.5)[0]:
         result = sys.stdin.readline().strip()
-        if result == "Unconfirmed":
-            result = reported_state() or "Unconfirmed"
-        if result not in ("Succeeded", "Failed", "Canceled", "Create failed"):
-            result = "Unconfirmed"
+        if result not in terminal_states and result != "Create failed":
+            checked = reported_state()
+            result = checked if checked in terminal_states else "Unconfirmed"
         draw(result, time.monotonic() - start, True)
+        if result == "Unconfirmed":
+            sys.exit(2)
         sys.exit(0 if result == "Succeeded" else 1)
     if time.monotonic() >= next_poll:
         value = reported_state()
         # The foreground create command also has to finish successfully.
         state = "Finishing" if value == "Succeeded" else (value or "Awaiting status")
         next_poll = time.monotonic() + 12
-' "$subscription" "$name"
+' "$subscription" "$name" "$stack_states"
 }
 create_lab() {
     local az_lab_password=
@@ -401,13 +408,16 @@ create_lab() {
     create_scope
     printf 'Creating %s ...\n' "$(lab_name "$name")"
     : >"$work/create-codes"
-    if ! submit_stack | stack_progress; then
-        rm -f -- "$work/params.json"
+    local result=0
+    submit_stack | stack_progress || result=$?
+    rm -f -- "$work/params.json"
+    if [[ $result == 2 ]]; then
+        fail "Azure has not confirmed the final state of $name. Run Verify before trying Create again."
+    elif [[ $result != 0 ]]; then
         codes=$(cat "$work/create-codes")
         report_create_failure "$name" "$codes"
         return 1
     fi
-    rm -f -- "$work/params.json"
     success "$(lab_name "$group") created. Select Verify for access details."
 }
 get_stack() {
@@ -447,10 +457,12 @@ snapshot() {
     # Handle both flattened Azure CLI output and the ARM properties envelope.
     azlab stack sub show --name "$stack" -o json | jq -ec \
         --arg id "$stack_id" --arg owner "$username" --arg family "$family" --arg instance "$instance" \
-        --arg region "$region" --arg gid "$gid" --arg p "$prefix" '
+        --arg region "$region" --arg gid "$gid" --arg p "$prefix" --argjson states "$stack_states" '
         select((.id|ascii_downcase)==($id|ascii_downcase) and .location==$region and
             .tags.Owner==$owner and .tags.ManagedBy==$family and .tags.LabInstance==$instance)
         | (.properties // .) as $s
+        | ($s.provisioningState | strings | ascii_downcase) as $raw
+        | ([$states[] | select(ascii_downcase == $raw)][0] // "Unconfirmed") as $status
         | ($gid+"/providers/") as $base
         | ([$gid, ($base+"Microsoft.Network/virtualNetworks/"+$p+"_VNET"),
             ($base+"Microsoft.Network/virtualNetworks/"+$p+"_VNET/subnets/"+$p+"_Subnet"),
@@ -466,10 +478,10 @@ snapshot() {
                 and $s.denySettings.applyToChildScopes==true end)
             and ($s.denySettings.excludedPrincipals // [])==[]
             and ((($s.denySettings.excludedActions // [])|map(ascii_downcase)) - ["*/read","microsoft.authorization/locks/delete"])==[] and ($s.bypassStackOutOfSyncError // false)==false)
-        | select(($s.resources|type)=="array" or (($s.resources==null) and $s.provisioningState=="Failed"))
+        | select(($s.resources|type)=="array" or (($s.resources==null) and $status=="Failed"))
         | ([$s.resources[]?.id | ascii_downcase] | sort) as $ids
         | select(($ids-$allowed)==[] and ($ids|unique)==$ids)
-        | {instance:$instance,status:$s.provisioningState,access:$s.denySettings.mode,ids:$ids}' ||
+        | {instance:$instance,status:$status,access:$s.denySettings.mode,ids:$ids}' ||
         fail 'Stack scope, protections or managed resources differ from the selected Azure lab.'
 }
 verify_lab() {
