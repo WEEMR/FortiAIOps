@@ -6,8 +6,8 @@ set -euo pipefail
 umask 077
 export AZURE_CORE_COLLECT_TELEMETRY=no AZURE_LOGGING_ENABLE_LOG_FILE=no
 export AZURE_CORE_ONLY_SHOW_ERRORS=yes
-release_version=2026-12-04.12
-template_sha=6c96829b9b91781a53c2fa7d23d23893ec78b7f7738e7429695d08f34deb1034
+release_version=2026-12-04.13
+template_sha=6c80db6c58189b7f2747fba4463047903b4d9856c0ef2f761439d5f3595db853
 image=fortinet:fortinet-fortiaiops:fortinet_fortiaiops-vm
 family=FortiAIOps-Bicep-v1
 guide_username= guide_ip= username= region=eastus
@@ -169,20 +169,19 @@ secure_parameters() {
     # Start with a non-exported shell local even if a caller exported a variable of the same name.
     unset az_lab_password az_lab_repeat
     local az_lab_password az_lab_repeat
-    printf '  Azure VM provisioning password (12–72 characters): ' >&2
+    printf '  Azure VM provisioning password: ' >&2
     IFS= read -rs az_lab_password || return 1
     printf '\n  Confirm provisioning password: ' >&2
     IFS= read -rs az_lab_repeat || return 1
     printf '\n' >&2
+    [[ -n $az_lab_password ]] || fail 'Enter an Azure VM provisioning password.'
     [[ $az_lab_password == "$az_lab_repeat" ]] || fail 'The passwords differ.'
     # Bash builtin printf writes only to stdin. The CLI receives a file path, never the value.
     printf '%s' "$az_lab_password" | jq -eRs --arg username "$username" --arg location "$region" \
         --arg managementIPv4 "$management" --arg imageVersion "$version" --arg labInstance "$instance" \
         --arg vnetCidr "$vnet" --arg subnetCidr "$subnet" --arg privateIP "$private_ip" '
-        select(length>=12 and length<=72 and (test("[[:cntrl:]]")|not) and
-        ([test("[a-z]"),test("[A-Z]"),test("[0-9]"),test("[^A-Za-z0-9]")]|map(select(.))|length)>=3)
-        | . as $p | $ARGS.named + {adminPassword:$p} | map_values({value:.}) | {parameters:.}' >"$work/params.json" ||
-        fail 'Use 12–72 characters with at least three of uppercase, lowercase, digits and symbols.'
+        . as $p | $ARGS.named + {adminPassword:$p} | map_values({value:.}) | {parameters:.}' >"$work/params.json" ||
+        fail 'Could not prepare the deployment parameters.'
 }
 create_lab() {
     local management=$create_ip vnet=10.250.17.0/24 subnet=10.250.17.0/24 private_ip=10.250.17.10

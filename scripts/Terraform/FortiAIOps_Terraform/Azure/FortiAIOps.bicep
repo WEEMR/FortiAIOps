@@ -5,8 +5,6 @@ targetScope = 'subscription'
 param username string
 
 @secure()
-@minLength(12)
-@maxLength(72)
 param adminPassword string
 
 @description('Public workstation or VPN IPv4 address without /32. The NSG always appends /32.')

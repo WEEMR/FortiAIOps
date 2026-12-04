@@ -8,10 +8,8 @@ param username string
 @description('Your workstation or VPN public IPv4 address, with or without /32.')
 param managementIPv4 string
 
-@description('Azure VM provisioning password. Use 12–72 characters with at least three character classes.')
+@description('Azure VM provisioning password.')
 @secure()
-@minLength(12)
-@maxLength(72)
 param adminPassword string
 
 // Generate the ownership token inside the module so it never appears on the portal form.

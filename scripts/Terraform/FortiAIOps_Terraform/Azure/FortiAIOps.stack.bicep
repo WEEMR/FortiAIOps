@@ -32,7 +32,7 @@ var tags = {
   LabInstance: instance
   environment: '${prefix}_LAB'
 }
-var labTemplate = 'https://raw.githubusercontent.com/WEEMR/FortiAIOps/terraform-2026-12-04.12/scripts/Terraform/releases/2026-12-04.12/FortiAIOps_Terraform/Azure/FortiAIOps.json'
+var labTemplate = 'https://raw.githubusercontent.com/WEEMR/FortiAIOps/terraform-2026-12-04.13/scripts/Terraform/releases/2026-12-04.13/FortiAIOps_Terraform/Azure/FortiAIOps.json'
 
 // Claim a fresh group before handing the linked lab template to the stack.
 // An existing group's tags must never be rewritten to acquire ownership.
