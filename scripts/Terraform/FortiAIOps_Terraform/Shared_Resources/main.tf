@@ -7,6 +7,7 @@ module "AWS_FortiAIOps" {
 
   FAO_VM_AMI             = var.FAO_VM_AMI
   FAO_VM_Size            = var.FAO_VM_Size
+  FAO_Disk_Type          = var.FAO_Disk_Type
   FAO_public_subnet_cidr = var.FAO_public_subnet_cidr
   FAO_vpc_cidr           = var.FAO_vpc_cidr
   FAO_wan_pvt_ip         = var.FAO_wan_pvt_ip

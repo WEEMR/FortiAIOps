@@ -35,7 +35,8 @@ virginia_region = "us-east-1"
 # A default AWS AMI has not been confirmed yet. Supply your FortiAIOps AMI before enabling AWS.
 # FAO_VM_AMI = { us-east-1 = "ami-YOUR_FORTIAIOPS_IMAGE" }
 
-FAO_VM_Size = "c6a.2xlarge"
+FAO_VM_Size   = "t3.2xlarge"
+FAO_Disk_Type = "gp3"
 
 FAO_vpc_cidr           = "10.250.17.0/24"
 FAO_public_subnet_cidr = "10.250.17.0/24"

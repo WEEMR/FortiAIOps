@@ -16,7 +16,7 @@ variable "AZ_FAO_Public_Subnet" {
 }
 
 variable "AZ_FAO_VM_Size" {
-  description = "East US lab size with 8 vCPUs and 16 GiB RAM, matching the AWS c6a.2xlarge lab size."
+  description = "East US lab size with 8 vCPUs and 16 GiB RAM."
   type        = string
 }
 

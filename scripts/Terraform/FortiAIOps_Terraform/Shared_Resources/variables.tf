@@ -76,8 +76,14 @@ variable "FAO_wan_pvt_ip" {
   type = list(string)
 }
 
+variable "FAO_Disk_Type" {
+  description = "AWS EBS type for the OS and data disks."
+  type        = string
+  default     = "gp2"
+}
+
 variable "FAO_VM_Size" {
-  description = "Existing lab size; review vendor sizing requirements before production use."
+  description = "AWS EC2 instance type. The new lab starter selects t3.2xlarge."
   type        = string
 }
 
@@ -101,7 +107,7 @@ variable "AZ_FAO_wan_pvt_ip" {
 }
 
 variable "AZ_FAO_VM_Size" {
-  description = "East US lab size with 8 vCPUs and 16 GiB RAM, matching the AWS c6a.2xlarge lab size."
+  description = "East US lab size with 8 vCPUs and 16 GiB RAM."
   type        = string
 }
 

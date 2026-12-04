@@ -18,6 +18,7 @@ module "FortiAIOps" {
   FAO_public_subnet_cidr  = var.FAO_public_subnet_cidr
   FAO_wan_pvt_ip          = var.FAO_wan_pvt_ip
   FAO_VM_Size             = var.FAO_VM_Size
+  FAO_Disk_Type           = var.FAO_Disk_Type
   FAO_VM_AMI              = var.FAO_VM_AMI
   AZ_FAO_VNET_Cidr        = var.AZ_FAO_VNET_Cidr
   AZ_FAO_Public_Subnet    = var.AZ_FAO_Public_Subnet

@@ -11,8 +11,14 @@ variable "FAO_VM_AMI" {
   type        = map(string)
 }
 
+variable "FAO_Disk_Type" {
+  description = "AWS EBS type for the OS and data disks."
+  type        = string
+  default     = "gp2"
+}
+
 variable "FAO_VM_Size" {
-  description = "Existing lab size; review vendor sizing requirements before production use."
+  description = "AWS EC2 instance type. The new lab starter selects t3.2xlarge."
   type        = string
 }
 

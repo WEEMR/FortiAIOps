@@ -91,8 +91,20 @@ variable "FAO_wan_pvt_ip" {
   default = ["10.250.17.10"]
 }
 
+variable "FAO_Disk_Type" {
+  description = "AWS EBS type for the OS and data disks."
+  type        = string
+  # Earlier operator files omit this setting. Changing inline data disks can replace the instance.
+  default = "gp2"
+
+  validation {
+    condition     = contains(["gp2", "gp3"], var.FAO_Disk_Type)
+    error_message = "FAO_Disk_Type must be gp2 or gp3."
+  }
+}
+
 variable "FAO_VM_Size" {
-  description = "Existing lab size; review vendor sizing requirements before production use."
+  description = "AWS EC2 instance type. The new lab starter selects t3.2xlarge."
   type        = string
   default     = "c6a.2xlarge"
 }
@@ -121,7 +133,7 @@ variable "AZ_FAO_wan_pvt_ip" {
 }
 
 variable "AZ_FAO_VM_Size" {
-  description = "East US lab size with 8 vCPUs and 16 GiB RAM, matching the AWS c6a.2xlarge lab size."
+  description = "East US lab size with 8 vCPUs and 16 GiB RAM."
   type        = string
   default     = "Standard_F8s_v2"
 }

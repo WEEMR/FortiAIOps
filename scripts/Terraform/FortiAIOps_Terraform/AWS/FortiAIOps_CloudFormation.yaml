@@ -24,11 +24,11 @@ Parameters:
   NamePrefix:
     Type: String
     Default: fortilab
-    AllowedPattern: '[A-Za-z0-9][A-Za-z0-9_-]{0,62}'
-    Description: Prefix for appliance resource names and owner tags.
+    AllowedPattern: '[A-Za-z][A-Za-z0-9]{0,23}'
+    Description: Case-preserving username for resource names and owner tags. Use the same prefix in the stack name.
   InstanceType:
     Type: String
-    Default: c6a.2xlarge
+    Default: t3.2xlarge
     Description: EC2 instance type compatible with the AMI in the selected region.
   VpcCIDR:
     Type: String
@@ -73,6 +73,14 @@ Resources:
   HelperRole:
     Type: AWS::IAM::Role
     Properties:
+      RoleName: !Sub
+        - '${NamePrefix}_FortiAIOps_HelperRole_${RegionSuffix}'
+        - RegionSuffix: !Join ['_', !Split ['-', !Ref 'AWS::Region']]
+      Tags:
+        - Key: Name
+          Value: !Sub
+            - '${NamePrefix}_FortiAIOps_HelperRole_${RegionSuffix}'
+            - RegionSuffix: !Join ['_', !Split ['-', !Ref 'AWS::Region']]
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -80,7 +88,7 @@ Resources:
             Principal: {Service: lambda.amazonaws.com}
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: ReadApplianceMetadata
+        - PolicyName: !Sub '${NamePrefix}_FortiAIOps_ReadApplianceMetadata'
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -91,10 +99,14 @@ Resources:
                   - ec2:DescribeInstances
                   - ec2:DescribeRouteTables
                   - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSecurityGroupRules
                 Resource: '*'
   Helper:
     Type: AWS::Lambda::Function
     Properties:
+      FunctionName: !Sub '${NamePrefix}_FortiAIOps_Helper'
+      Tags:
+        - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_Helper'}
       Runtime: python3.13
       Handler: index.handler
       Timeout: 90
@@ -106,6 +118,31 @@ Resources:
           from botocore.exceptions import ClientError
           import boto3
           import cfnresponse
+
+          def appliance_rules(ec2, group_id, management):
+              # Match the five inline rules. Other rules are outside this stack's tag policy.
+              expected = {
+                  (False, "tcp", 22, 22, management): "SSH",
+                  (False, "tcp", 443, 443, management): "HTTPS",
+                  (False, "udp", 514, 514, "0.0.0.0/0"): "Syslog",
+                  (False, "udp", 4013, 4013, "0.0.0.0/0"): "Telemetry",
+                  (True, "-1", None, None, "0.0.0.0/0"): "Egress",
+              }
+              found = {}
+              pages = ec2.get_paginator("describe_security_group_rules").paginate(
+                  Filters=[{"Name": "group-id", "Values": [group_id]}])
+              for page in pages:
+                  for rule in page["SecurityGroupRules"]:
+                      if rule["GroupId"] != group_id:
+                          continue
+                      proto = rule["IpProtocol"]
+                      ports = (None, None) if proto == "-1" else (rule.get("FromPort"), rule.get("ToPort"))
+                      key = (rule["IsEgress"], proto, *ports, rule.get("CidrIpv4"))
+                      if key in expected:
+                          found[expected[key]] = rule["SecurityGroupRuleId"]
+              if len(found) != len(expected):
+                  raise Pending("The appliance security group rules are not all visible yet.")
+              return found
 
           def discover(ec2, p):
               vpc = ipaddress.IPv4Network(p["VpcCIDR"])
@@ -137,7 +174,9 @@ Resources:
               if not tables:
                   raise Pending("The new VPC main route table is not visible yet.")
               table, = tables
-              return {"Zone": zones[1], "RootDevice": root, "MainTable": table["RouteTableId"], "ImageId": p["ImageId"]}
+              rules = appliance_rules(ec2, p["GroupId"], str(management))
+              return {"Zone": zones[1], "RootDevice": root, "MainTable": table["RouteTableId"],
+                      "ImageId": p["ImageId"], **rules}
 
           def tag(ec2, resource, name, **extra):
               tags = {"Name": name, **extra}
@@ -154,6 +193,10 @@ Resources:
                   ec2.revoke_security_group_egress(GroupId=group_id, IpPermissions=group["IpPermissionsEgress"])
               tag(ec2, group_id, p["Prefix"] + "_FortiAIOps_Default_NSG", Owner=p["Prefix"])
               tag(ec2, p["MainTable"], p["Prefix"] + "_FortiAIOps_RT", Owner=p["Prefix"])
+
+              tag(ec2, p["DefaultAcl"], p["Prefix"] + "_FortiAIOps_Default_NACL", Owner=p["Prefix"])
+              for suffix, rule_id in p["Rules"].items():
+                  tag(ec2, rule_id, p["Prefix"] + "_FortiAIOps_NSG_" + suffix)
 
           def tag_disks(ec2, p):
               reservations = ec2.describe_instances(InstanceIds=[p["InstanceId"]])["Reservations"]
@@ -179,6 +222,7 @@ Resources:
                       if not delay or code not in {"UnauthorizedOperation", "AccessDenied", "AccessDeniedException",
                                                    "InvalidGroup.NotFound", "InvalidRouteTableID.NotFound",
                                                    "InvalidInstanceID.NotFound", "InvalidVolume.NotFound",
+                                                   "InvalidNetworkAclID.NotFound", "InvalidSecurityGroupRuleId.NotFound",
                                                    "InvalidPermission.NotFound"}:
                           raise
                   except Pending:
@@ -211,6 +255,7 @@ Resources:
         - '{{resolve:ssm:/aws/service/marketplace/prod-acnx7tofs7mn6/latest}}'
         - !Ref FortiAIOpsAmi
       VpcId: !Ref VPC
+      GroupId: !GetAtt ApplianceGroup.GroupId
       VpcCIDR: !Ref VpcCIDR
       SubnetCIDR: !Ref SubnetCIDR
       PrivateIP: !Ref PrivateIP
@@ -218,7 +263,7 @@ Resources:
   HelperWrites:
     Type: AWS::IAM::Policy
     Properties:
-      PolicyName: ConfigureStackResources
+      PolicyName: !Sub '${NamePrefix}_FortiAIOps_ConfigureStackResources'
       Roles: [!Ref HelperRole]
       PolicyDocument:
         Version: '2012-10-17'
@@ -228,13 +273,26 @@ Resources:
             Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${VPC.DefaultSecurityGroup}'
           - Effect: Allow
             Action: ec2:CreateTags
-            Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/${MetadataLookup.MainTable}'
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/${MetadataLookup.MainTable}'
+              - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-acl/${VPC.DefaultNetworkAcl}'
           - Effect: Allow
             Action: ec2:CreateTags
             Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*'
             Condition:
               StringEquals:
                 ec2:ResourceTag/FortiAIOpsStack: !Ref AWS::StackId
+              ForAllValues:StringEquals:
+                aws:TagKeys: [Name]
+          - Effect: Allow
+            Action: ec2:CreateTags
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group-rule/${MetadataLookup.SSH}'
+              - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group-rule/${MetadataLookup.HTTPS}'
+              - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group-rule/${MetadataLookup.Syslog}'
+              - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group-rule/${MetadataLookup.Telemetry}'
+              - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group-rule/${MetadataLookup.Egress}'
+            Condition:
               ForAllValues:StringEquals:
                 aws:TagKeys: [Name]
   VpcDefaults:
@@ -246,6 +304,13 @@ Resources:
       Prefix: !Ref NamePrefix
       VpcId: !Ref VPC
       DefaultGroup: !GetAtt VPC.DefaultSecurityGroup
+      DefaultAcl: !GetAtt VPC.DefaultNetworkAcl
+      Rules:
+        SSH: !GetAtt MetadataLookup.SSH
+        HTTPS: !GetAtt MetadataLookup.HTTPS
+        Syslog: !GetAtt MetadataLookup.Syslog
+        Telemetry: !GetAtt MetadataLookup.Telemetry
+        Egress: !GetAtt MetadataLookup.Egress
       MainTable: !GetAtt MetadataLookup.MainTable
   Subnet:
     Type: AWS::EC2::Subnet
@@ -306,13 +371,13 @@ Resources:
           NetworkInterfaceId: !Ref ManagementInterface
       BlockDeviceMappings:
         - DeviceName: !GetAtt MetadataLookup.RootDevice
-          Ebs: {VolumeType: gp2, VolumeSize: 17, DeleteOnTermination: true}
+          Ebs: {VolumeType: gp3, VolumeSize: 17, DeleteOnTermination: true}
         - DeviceName: /dev/sdb
-          Ebs: {VolumeType: gp2, VolumeSize: 100, DeleteOnTermination: true}
+          Ebs: {VolumeType: gp3, VolumeSize: 100, DeleteOnTermination: true}
       PropagateTagsToVolumeOnCreation: true
       Tags:
         - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_VM'}
-        - {Key: hostname, Value: FortiAIOps}
+        - {Key: hostname, Value: !Sub '${NamePrefix}FortiAIOps'}
         - {Key: FortiAIOpsStack, Value: !Ref 'AWS::StackId'}
   DiskNames:
     Type: Custom::DiskNames

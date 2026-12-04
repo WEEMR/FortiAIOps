@@ -47,7 +47,7 @@ resource "aws_instance" "FortiAIOps" {
 
 
   root_block_device {
-    volume_type           = "gp2"
+    volume_type           = var.FAO_Disk_Type
     delete_on_termination = true
     volume_size           = "17"
     tags = {
@@ -59,7 +59,7 @@ resource "aws_instance" "FortiAIOps" {
     device_name           = "/dev/sdb"
     delete_on_termination = true
     volume_size           = "100"
-    volume_type           = "gp2"
+    volume_type           = var.FAO_Disk_Type
   }
 
   primary_network_interface {

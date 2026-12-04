@@ -4,9 +4,10 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.1
+release_version=2026-12-04.2
 template_name=FortiAIOps_CloudFormation.yaml
-template_sha=18245fe5bbdf7217b39a50e3304367e7be868065cc35f800086f3968b4efbe80
+template_sha=a220745172c2a56231ed51f7c1b2b9a74b8146f4666fd0bf515eb8ae29c7c8d8
+previous_template_sha=18245fe5bbdf7217b39a50e3304367e7be868065cc35f800086f3968b4efbe80
 legacy_template_sha=af0159b1f34deba8849587fda659f2df38a123be5451e8c19204979dafaee328
 marketplace_ami=/aws/service/marketplace/prod-acnx7tofs7mn6/latest
 username=
@@ -28,6 +29,41 @@ prompt() {
 
 aws_call() { aws --region "$region" "$@"; }
 
+lookup_stack_id() {
+    local name=$1 id error
+    if id=$(aws_call cloudformation describe-stacks --stack-name "$name" --query 'Stacks[0].StackId' --output text 2>"$work/lookup-error"); then
+        case "$id" in
+            arn:aws*:cloudformation:"$region":"$account":stack/"$name"/?*) printf '%s' "$id" ;;
+            *) fail "Unexpected stack identity for $name." ;;
+        esac
+    else
+        error=$(<"$work/lookup-error")
+        [[ $error == *"(ValidationError)"*"Stack with id $name does not exist"* ]] || fail "$error"
+    fi
+}
+
+resolve_username_stack() {
+    local current_id legacy_name legacy_id choice
+    legacy_name="FortiAIOps-$(printf '%s' "$username" | LC_ALL=C tr 'A-Z' 'a-z')"
+    current_id=$(lookup_stack_id "$stack_name")
+    legacy_id=$(lookup_stack_id "$legacy_name")
+    if [[ -n $current_id && -n $legacy_id ]]; then
+        choice=$(prompt "Both $stack_name and $legacy_name exist. Enter the exact stack name")
+        case "$choice" in
+            "$stack_name") stack_ref=$current_id ;;
+            "$legacy_name") stack_name=$legacy_name; stack_ref=$legacy_id ;;
+            *) fail 'Selection did not match either stack.' ;;
+        esac
+    elif [[ -n $current_id ]]; then
+        stack_ref=$current_id
+    elif [[ -n $legacy_id ]]; then
+        stack_name=$legacy_name
+        stack_ref=$legacy_id
+    else
+        fail "No $stack_name or $legacy_name stack in $region. To use a custom stack name, press Enter at the username prompt."
+    fi
+}
+
 choose_target() {
     local input
     if [[ $selected == create ]]; then region=us-east-1; fi
@@ -41,14 +77,16 @@ choose_target() {
     if [[ -n $input || $selected == create ]]; then
         [[ $input =~ ^[[:space:]]*([A-Za-z][A-Za-z0-9]{0,23})[[:space:]]*$ ]] ||
             fail 'Username must start with a letter and contain up to 24 letters or numbers.'
-        username=$(printf '%s' "${BASH_REMATCH[1]}" | LC_ALL=C tr 'A-Z' 'a-z')
-        stack_name="FortiAIOps-$username"
+        username=${BASH_REMATCH[1]}
+        stack_name="${username}FortiAIOps"
     else
         stack_name=$(prompt 'Existing stack name' "$stack_name")
     fi
     [[ $stack_name =~ ^[a-zA-Z][a-zA-Z0-9-]{0,127}$ ]] || fail 'Enter a valid CloudFormation stack name.'
     account=$(aws_call sts get-caller-identity --query Account --output text)
     [[ $account =~ ^[0-9]{12}$ ]] || fail 'Could not establish the active AWS account.'
+    stack_ref=$stack_name
+    if [[ $selected != create && -n $input ]]; then resolve_username_stack; fi
     printf '\nAccount %s  |  Region %s  |  Stack %s\n' "$account" "$region" "$stack_name"
 }
 
@@ -91,8 +129,8 @@ PYTHON
     printf 'Latest FortiAIOps BYOL Marketplace AMI in %s: %s\n' "$region" "$ami"
     key=$(prompt 'Existing regional EC2 key-pair name')
     [[ -n $key ]] || fail 'Supply an existing regional EC2 key-pair name.'
-    size=c6a.2xlarge; vpc=10.250.17.0/24; subnet=$vpc; private_ip=10.250.17.10
-    printf 'Defaults: %s, VPC/subnet %s, private IP %s, 17/100 GiB gp2 disks.\n' "$size" "$vpc" "$private_ip"
+    size=t3.2xlarge; vpc=10.250.17.0/24; subnet=$vpc; private_ip=10.250.17.10
+    printf 'Defaults: %s, VPC/subnet %s, private IP %s, 17/100 GiB gp3 disks.\n' "$size" "$vpc" "$private_ip"
     customize=$(prompt 'Customize lab defaults? (y/N)' N)
     case "$customize" in
         y|Y|yes|Yes)
@@ -121,12 +159,12 @@ PY
         --arg NamePrefix "$username" --arg InstanceType "$size" --arg VpcCIDR "$vpc" --arg SubnetCIDR "$subnet" \
         --arg PrivateIP "$private_ip" '$ARGS.named | to_entries | map({ParameterKey:.key, ParameterValue:.value})')
     printf 'Create %s in %s/%s using %s, key %s, %s, management %s.\n' "$stack_name" "$account" "$region" "$ami" "$key" "$size" "$cidr"
-    printf 'Prefix %s, VPC %s, subnet %s, private IP %s. The stack creates a scoped IAM helper role. AWS charges apply.\n' "$username" "$vpc" "$subnet" "$private_ip"
+    printf 'Prefix %s, VPC %s, subnet %s, private IP %s. The stack creates a named, scoped IAM helper role. AWS charges apply.\n' "$username" "$vpc" "$subnet" "$private_ip"
     answer=$(prompt 'Type CREATE to submit')
     if [[ $answer != CREATE ]]; then printf 'Create cancelled.\n'; return; fi
     created=$(aws_call cloudformation create-stack --stack-name "$stack_name" \
-        --template-body "file://$work/template.yaml" --parameters "$parameters" --capabilities CAPABILITY_IAM \
-        --tags Key=Application,Value=FortiAIOps "Key=UserPrefix,Value=$username" --query StackId --output text)
+        --template-body "file://$work/template.yaml" --parameters "$parameters" --capabilities CAPABILITY_NAMED_IAM \
+        --tags Key=Application,Value=FortiAIOps "Key=UserPrefix,Value=$username" "Key=Name,Value=${username}_FortiAIOps" --query StackId --output text)
     check_stack_id "$created"
     printf 'Submitted %s. Waiting for stack creation.\n' "$created"
     aws_call cloudformation wait stack-create-complete --stack-name "$created" ||
@@ -151,7 +189,7 @@ identify_stack() {
     check_stack_id "$stack_id"
     [[ $requested == "$stack_name" || $requested == "$stack_id" ]] || fail 'Stack identity changed.'
     aws_call cloudformation get-template --stack-name "$stack_id" --template-stage Original --output json > "$work/original.json"
-    python3 - "$work/original.json" "$template_sha" "$legacy_template_sha" <<'PY'
+    python3 - "$work/original.json" "$template_sha" "$previous_template_sha" "$legacy_template_sha" <<'PY'
 import hashlib
 import json
 import sys
@@ -169,7 +207,7 @@ PY
 
 verify_lab() {
     local instance state instance_check system_check
-    identify_stack "$stack_name"
+    identify_stack "$stack_ref"
     printf '%s\nCloudFormation status: %s\n' "$stack_id" "$status"
     jq -r '.Stacks[0].Outputs[]? | select(.OutputKey=="ApplianceURL" or .OutputKey=="PublicIP" or
         .OutputKey=="PrivateIP" or .OutputKey=="Username" or .OutputKey=="InitialLogin") |
@@ -200,7 +238,7 @@ deletable() {
 
 destroy_lab() {
     local target answer
-    identify_stack "$stack_name"
+    identify_stack "$stack_ref"
     deletable
     target=$stack_id
     printf 'Stack %s (%s). Deletion terminates the appliance, deletes both disks and releases its Elastic IP.\n' "$target" "$status"
