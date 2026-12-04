@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.18
+release_version=2026-12-04.20
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
 reviewed_templates=(
@@ -51,6 +51,24 @@ option()  { printf '  %s%s)%s %s\n' "$prompt_color" "$1" "$reset" "$2"; }
 note()    { printf '  %s%s%s\n' "$quiet_color" "$1" "$reset"; }
 success() { printf '\n%s%s%s\n' "$success_color" "$1" "$reset"; }
 fail()    { printf '\n%s%s%s\n' "$error_color" "$*" "$reset" >&2; exit 1; }
+
+# Format display text only. Keep the original spelling returned by CloudFormation.
+display_target() (
+    local name=$1 owner=$target_owner resume=$reset${2:-}
+    if [[ -n $value_color && -n $owner ]]; then
+        shopt -s nocasematch
+        case "$name" in
+            "${owner}FortiAIOps"|"${owner}_FortiAIOps_Key"|"${owner}_FortiAIOps_HelperRole_${region//-/_}")
+                printf '%s%s%s%s' "$value_color" "${name:0:${#owner}}" "$resume" "${name:${#owner}}"
+                return ;;
+            "FortiAIOps-${owner}")
+                local prefix_length=$((${#name} - ${#owner}))
+                printf '%s%s%s%s' "${name:0:prefix_length}" "$value_color" "${name:prefix_length}" "$resume"
+                return ;;
+        esac
+    fi
+    printf '%s' "$name"
+)
 
 prompt() {
     local label=$1 default=${2:-} color=${3:-$prompt_color} value
@@ -112,7 +130,7 @@ resolve_username_stack() {
     fi
 
     heading 'Select a stack'
-    for ((i=0; i<count; i++)); do option "$((i + 1))" "${names[i]}"; done
+    for ((i=0; i<count; i++)); do option "$((i + 1))" "$(display_target "${names[i]}")"; done
     choice=$(prompt 'Stack choice')
     for ((i=0; i<count; i++)); do
         if [[ $choice == "$((i + 1))" || $choice == "${names[i]}" ]]; then
@@ -152,6 +170,7 @@ choose_create_settings() {
 
 choose_target() {
     local input
+    target_owner=
     if [[ $selected == create ]]; then
         choose_create_settings
         input=$username
@@ -172,6 +191,7 @@ choose_target() {
         [[ $input =~ ^[[:space:]]*([A-Za-z][A-Za-z0-9]{0,23})[[:space:]]*$ ]] ||
             fail 'Username must start with a letter and contain up to 24 letters or numbers.'
         username=${BASH_REMATCH[1]}
+        target_owner=$username
         stack_name="${username}FortiAIOps"
     else
         stack_name=$(prompt 'Existing stack name' "$stack_name")
@@ -251,13 +271,13 @@ create_lab() {
 
     while true; do
         heading 'Review stack'
-        field 'Stack' "$stack_name"
+        field 'Stack' "$(display_target "$stack_name")"
         field 'Account / region' "$account / $region"
         printf '\n'
         field 'Instance / AMI' "$size / $ami"
         field 'OS / data disks' '17 GiB / 100 GiB (gp3)'
-        field 'SSH key to create' "${username}_FortiAIOps_Key"
-        field 'IAM role to create' "${username}_FortiAIOps_HelperRole_${region//-/_}"
+        field 'SSH key to create' "$(display_target "${username}_FortiAIOps_Key")"
+        field 'IAM role to create' "$(display_target "${username}_FortiAIOps_HelperRole_${region//-/_}")"
 
         heading 'Network'
         field 'Management IPv4' "$cidr" "$value_color"
@@ -308,7 +328,7 @@ create_lab() {
         --template-body "file://$work/template.yaml" --parameters "$parameters" --capabilities CAPABILITY_NAMED_IAM \
         --tags Key=Application,Value=FortiAIOps "Key=UserPrefix,Value=$username" "Key=Name,Value=${username}_FortiAIOps" --query StackId --output text)
     check_stack_id "$created"
-    printf '\nCreating %s ...\n' "$stack_name"
+    printf '\nCreating %s ...\n' "$(display_target "$stack_name")"
     local wait_status
     monitor_progress stack "$region" "$created" "$work/template.yaml" || {
         wait_status=$?
@@ -318,7 +338,7 @@ create_lab() {
         fi
         fail 'Creation did not reach CREATE_COMPLETE during the wait. Review CloudFormation Events before retrying.'
     }
-    success "$stack_name created."
+    success "$(display_target "$stack_name" "$success_color") created."
     show_boot_estimate
 }
 
@@ -520,13 +540,16 @@ if hashlib.sha256(body.encode()).hexdigest() not in sys.argv[2:]:
     sys.exit("This stack does not use the reviewed FortiAIOps template.")
 PY
     status=$(jq -er '.Stacks[0].StackStatus' "$work/stack.json")
+    if [[ -n $value_color && -z $target_owner ]]; then
+        target_owner=$(jq -r '.Stacks[0].Parameters[]? | select(.ParameterKey=="NamePrefix") | .ParameterValue' "$work/stack.json")
+    fi
 }
 
 verify_lab() {
     local instance label value
     identify_stack "$stack_ref"
     heading 'Stack'
-    field 'Name' "$stack_name"
+    field 'Name' "$(display_target "$stack_name")"
     field 'Account / region' "$account / $region"
     field 'CloudFormation status' "$status"
     case "$status" in
@@ -627,11 +650,11 @@ destroy_lab() {
     deletable
     target=$stack_id
     heading 'Stack to delete'
-    field 'Name' "$stack_name"
+    field 'Name' "$(display_target "$stack_name")"
     field 'Account / region' "$account / $region"
     field 'Status' "$status"
     key=$(jq -r '.Stacks[0].Outputs[]? | select(.OutputKey == "KeyPairName") | .OutputValue' "$work/stack.json")
-    if [[ -n $key ]]; then field 'SSH key to delete' "$key"; fi
+    if [[ -n $key ]]; then field 'SSH key to delete' "$(display_target "$key")"; fi
     printf '\n'
     note 'Deletes the appliance and both disks, and releases the Elastic IP.'
     printf '\n'
@@ -651,10 +674,10 @@ destroy_lab() {
     identify_stack "$target"
     deletable
     aws_call cloudformation delete-stack --stack-name "$target"
-    printf '\nDeleting %s ...\n' "$stack_name"
+    printf '\nDeleting %s ...\n' "$(display_target "$stack_name")"
     aws_call cloudformation wait stack-delete-complete --stack-name "$target" ||
         fail 'Deletion did not complete during the wait. Review CloudFormation Events.'
-    success "$stack_name deleted."
+    success "$(display_target "$stack_name" "$success_color") deleted."
 }
 
 while [[ ${1:-} == --* ]]; do

@@ -17,7 +17,7 @@ value_color= heading_color= prompt_color= quiet_color= confirm_color= success_co
 if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
     heading_color=$'\033[1;36m'
     prompt_color=$'\033[36m'
-    value_color=$'\033[1;33m'
+    value_color=$'\033[1;36m'
     confirm_color=$'\033[33m'
     success_color=$'\033[32m'
     error_color=$'\033[31m'
@@ -26,7 +26,7 @@ if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
         *256color*|*direct*|*/truecolor|*/24bit)
             heading_color=$'\033[1;38;5;110m'
             prompt_color=$'\033[38;5;110m'
-            value_color=$'\033[1;38;5;215m'
+            value_color=$'\033[1;38;5;117m'
             quiet_color=$'\033[38;5;245m'
             confirm_color=$'\033[38;5;179m'
             success_color=$'\033[38;5;108m'
