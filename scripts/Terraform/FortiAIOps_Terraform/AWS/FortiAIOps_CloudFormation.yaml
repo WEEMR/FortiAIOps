@@ -425,4 +425,4 @@ Outputs:
     Description: Parameter Store path for the SSH private key
     Value: !Sub '/ec2/keypair/${ApplianceKey.KeyPairId}'
   InitialLogin:
-    Value: For FortiAIOps 3.x, sign in as admin with the Physical ID of Appliance (EC2 instance ID). Change the password at first login.
+    Value: For FortiAIOps 3.x, sign in as admin. Your initial password is the EC2 instance ID. Change it at first login.

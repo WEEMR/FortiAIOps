@@ -4,11 +4,12 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.21
+release_version=2026-12-04.22
 template_name=FortiAIOps_CloudFormation.yaml
-template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
+template_sha=137b8897c645a6ae8ec75ae5aad4c6aec04d1a5c7adb5d0c8cb1442fd468e5aa
 reviewed_templates=(
     "$template_sha"
+    985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
     a220745172c2a56231ed51f7c1b2b9a74b8146f4666fd0bf515eb8ae29c7c8d8
     18245fe5bbdf7217b39a50e3304367e7be868065cc35f800086f3968b4efbe80
     af0159b1f34deba8849587fda659f2df38a123be5451e8c19204979dafaee328
@@ -20,16 +21,17 @@ guide_public_cidr=
 guide_region=
 region=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
 stack_name=fortiaiops-lab
-boot_estimate=1200
+boot_estimate=900
 health_timeout=600
 health_interval=15
 
-value_color= heading_color= prompt_color= quiet_color= confirm_color= success_color= error_color= reset=
+value_color= heading_color= prompt_color= quiet_color= confirm_color= password_color= success_color= error_color= reset=
 if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
     heading_color=$'\033[1;36m'
     prompt_color=$'\033[36m'
     value_color=$'\033[1;33m'
     confirm_color=$'\033[33m'
+    password_color=$'\033[1;32m'
     success_color=$'\033[32m'
     error_color=$'\033[31m'
     reset=$'\033[0m'
@@ -40,6 +42,7 @@ if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
             value_color=$'\033[1;38;5;215m'
             quiet_color=$'\033[38;5;245m'
             confirm_color=$'\033[38;5;179m'
+            password_color=$'\033[1;38;5;114m'
             success_color=$'\033[38;5;108m'
             error_color=$'\033[38;5;167m' ;;
     esac
@@ -153,6 +156,7 @@ choose_create_settings() {
         printf '\n'
         option 1 'Continue'
         option 2 'Edit settings'
+        printf '\n'
         while true; do
             choice=$(prompt 'Use these settings' 1)
             case "$choice" in
@@ -344,14 +348,12 @@ create_lab() {
 
 show_boot_estimate() {
     heading 'Appliance startup'
-    note 'The VM is running. FortiAIOps prepares its data disk, loads the Docker image,'
-    note 'and starts the application container. Allow 15–20 minutes for startup.'
-    printf '\n'
-    note 'While you wait, get your FortiAIOps license ready. You can apply it'
-    note 'once the web console is available.'
+    printf '  %s\n' 'The VM is running. FortiAIOps prepares its data disk, loads the Docker image,' \
+        'and starts the application container. Allow about 15 minutes for startup.'
+    printf '\n  %sGet your FortiAIOps license ready.%s\n' "$value_color" "$reset"
+    printf '  %s\n' 'Apply it once the web console is available.'
     [[ -t 0 && -t 1 ]] || return 0
-    printf '\n'
-    note 'Press Enter to skip the timer. Choose 2 · Verify for the console URL.'
+    printf '\n  %s\n' 'Press Enter to skip the timer. Choose 2 · Verify for the console URL.'
     monitor_progress boot "$boot_estimate"
 }
 
@@ -567,9 +569,9 @@ verify_lab() {
     while IFS=$'\t' read -r label value; do
         field "$label" "$value"
     done
-    field 'Physical ID (EC2 instance ID)' "$instance"
+    printf '  %s%-29s %s%s\n' "$password_color" 'Password' "$instance" "$reset"
     printf '\n'
-    note 'FortiAIOps 3.x: use the Physical ID as your first password, then change it.'
+    printf '  %s\n' 'For FortiAIOps 3.x, the EC2 instance ID is your initial password. Change it at first login.'
 
     heading 'EC2 health'
     wait_for_ec2_health "$instance"
