@@ -1,0 +1,408 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "14472997966020089661"
+    }
+  },
+  "parameters": {
+    "username": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 24
+    },
+    "adminPassword": {
+      "type": "securestring",
+      "minLength": 12,
+      "maxLength": 72
+    },
+    "managementIPv4": {
+      "type": "string",
+      "metadata": {
+        "description": "Public workstation or VPN IPv4 address without /32. The NSG always appends /32."
+      }
+    },
+    "imageVersion": {
+      "type": "string",
+      "defaultValue": "latest"
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "eastus"
+    },
+    "vnetCidr": {
+      "type": "string",
+      "defaultValue": "10.250.17.0/24"
+    },
+    "subnetCidr": {
+      "type": "string",
+      "defaultValue": "10.250.17.0/24"
+    },
+    "privateIP": {
+      "type": "string",
+      "defaultValue": "10.250.17.10"
+    },
+    "labInstance": {
+      "type": "string",
+      "defaultValue": "[newGuid()]"
+    }
+  },
+  "variables": {
+    "prefix": "[format('{0}_FortiAIOps', parameters('username'))]",
+    "tags": {
+      "Owner": "[parameters('username')]",
+      "environment": "[format('{0}_LAB', variables('prefix'))]",
+      "ManagedBy": "FortiAIOps-Bicep-v1",
+      "LabInstance": "[parameters('labInstance')]"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2022-09-01",
+      "name": "[format('{0}_RG', variables('prefix'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}_Deployment', variables('prefix'))]",
+      "resourceGroup": "[format('{0}_RG', variables('prefix'))]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "username": {
+            "value": "[parameters('username')]"
+          },
+          "tags": {
+            "value": "[variables('tags')]"
+          },
+          "adminPassword": {
+            "value": "[parameters('adminPassword')]"
+          },
+          "managementIPv4": {
+            "value": "[parameters('managementIPv4')]"
+          },
+          "imageVersion": {
+            "value": "[parameters('imageVersion')]"
+          },
+          "vnetCidr": {
+            "value": "[parameters('vnetCidr')]"
+          },
+          "subnetCidr": {
+            "value": "[parameters('subnetCidr')]"
+          },
+          "privateIP": {
+            "value": "[parameters('privateIP')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "7077822297396373307"
+            }
+          },
+          "parameters": {
+            "username": {
+              "type": "string"
+            },
+            "tags": {
+              "type": "object"
+            },
+            "adminPassword": {
+              "type": "securestring"
+            },
+            "managementIPv4": {
+              "type": "string"
+            },
+            "imageVersion": {
+              "type": "string"
+            },
+            "vnetCidr": {
+              "type": "string"
+            },
+            "subnetCidr": {
+              "type": "string"
+            },
+            "privateIP": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]"
+            }
+          },
+          "variables": {
+            "copy": [
+              {
+                "name": "inbound",
+                "count": "[length(variables('rules'))]",
+                "input": {
+                  "name": "[format('{0}_NSG_{1}', variables('prefix'), variables('rules')[copyIndex('inbound')].suffix)]",
+                  "properties": "[union(variables('ruleDefaults'), createObject('priority', variables('rules')[copyIndex('inbound')].priority, 'protocol', variables('rules')[copyIndex('inbound')].protocol, 'sourceAddressPrefix', variables('rules')[copyIndex('inbound')].source, 'destinationPortRange', variables('rules')[copyIndex('inbound')].port))]"
+                }
+              }
+            ],
+            "prefix": "[format('{0}_FortiAIOps', parameters('username'))]",
+            "managementSource": "[format('{0}/32', parameters('managementIPv4'))]",
+            "publisher": "fortinet",
+            "offer": "fortinet-fortiaiops",
+            "sku": "fortinet_fortiaiops-vm",
+            "ruleDefaults": {
+              "direction": "Inbound",
+              "access": "Allow",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*"
+            },
+            "rules": [
+              {
+                "suffix": "SSH",
+                "priority": 100,
+                "protocol": "Tcp",
+                "source": "[variables('managementSource')]",
+                "port": "22"
+              },
+              {
+                "suffix": "HTTPS",
+                "priority": 120,
+                "protocol": "Tcp",
+                "source": "[variables('managementSource')]",
+                "port": "443"
+              },
+              {
+                "suffix": "Syslog",
+                "priority": 130,
+                "protocol": "Udp",
+                "source": "0.0.0.0/0",
+                "port": "514"
+              },
+              {
+                "suffix": "Telemetry",
+                "priority": 131,
+                "protocol": "Udp",
+                "source": "0.0.0.0/0",
+                "port": "4013"
+              }
+            ]
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Network/virtualNetworks",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}_VNET', variables('prefix'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "addressSpace": {
+                  "addressPrefixes": [
+                    "[parameters('vnetCidr')]"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Network/virtualNetworks/subnets",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}/{1}', format('{0}_VNET', variables('prefix')), format('{0}_Subnet', variables('prefix')))]",
+              "properties": {
+                "addressPrefix": "[parameters('subnetCidr')]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/virtualNetworks', format('{0}_VNET', variables('prefix')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Network/networkSecurityGroups",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}_NSG', variables('prefix'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "securityRules": "[concat(variables('inbound'), createArray(createObject('name', format('{0}_NSG_Deny_Management', variables('prefix')), 'properties', union(variables('ruleDefaults'), createObject('access', 'Deny', 'priority', 125, 'protocol', 'Tcp', 'sourceAddressPrefix', '*', 'destinationPortRanges', createArray('22', '443')))), createObject('name', format('{0}_NSG_Egress', variables('prefix')), 'properties', union(variables('ruleDefaults'), createObject('direction', 'Outbound', 'priority', 105, 'protocol', '*', 'sourceAddressPrefix', '*', 'destinationPortRange', '*')))))]"
+              }
+            },
+            {
+              "type": "Microsoft.Network/publicIPAddresses",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}_PIP', variables('prefix'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "sku": {
+                "name": "Standard"
+              },
+              "properties": {
+                "publicIPAllocationMethod": "Static",
+                "publicIPAddressVersion": "IPv4"
+              }
+            },
+            {
+              "type": "Microsoft.Network/networkInterfaces",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}_NIC', variables('prefix'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "enableIPForwarding": false,
+                "networkSecurityGroup": {
+                  "id": "[resourceId('Microsoft.Network/networkSecurityGroups', format('{0}_NSG', variables('prefix')))]"
+                },
+                "ipConfigurations": [
+                  {
+                    "name": "[format('{0}_NIC_IPConfig', variables('prefix'))]",
+                    "properties": {
+                      "primary": true,
+                      "privateIPAllocationMethod": "Static",
+                      "privateIPAddress": "[parameters('privateIP')]",
+                      "subnet": {
+                        "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', format('{0}_VNET', variables('prefix')), format('{0}_Subnet', variables('prefix')))]"
+                      },
+                      "publicIPAddress": {
+                        "id": "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}_PIP', variables('prefix')))]"
+                      }
+                    }
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/networkSecurityGroups', format('{0}_NSG', variables('prefix')))]",
+                "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}_PIP', variables('prefix')))]",
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', format('{0}_VNET', variables('prefix')), format('{0}_Subnet', variables('prefix')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Compute/virtualMachines",
+              "apiVersion": "2023-09-01",
+              "name": "[format('{0}_VM', variables('prefix'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "plan": {
+                "publisher": "[variables('publisher')]",
+                "product": "[variables('offer')]",
+                "name": "[variables('sku')]"
+              },
+              "properties": {
+                "diagnosticsProfile": {
+                  "bootDiagnostics": {
+                    "enabled": true
+                  }
+                },
+                "hardwareProfile": {
+                  "vmSize": "Standard_F8s_v2"
+                },
+                "osProfile": {
+                  "computerName": "[format('{0}-FortiAIOps-VM', parameters('username'))]",
+                  "adminUsername": "[parameters('username')]",
+                  "adminPassword": "[parameters('adminPassword')]",
+                  "linuxConfiguration": {
+                    "disablePasswordAuthentication": false
+                  }
+                },
+                "storageProfile": {
+                  "imageReference": {
+                    "publisher": "[variables('publisher')]",
+                    "offer": "[variables('offer')]",
+                    "sku": "[variables('sku')]",
+                    "version": "[parameters('imageVersion')]"
+                  },
+                  "osDisk": {
+                    "name": "[format('{0}_OS_Disk', variables('prefix'))]",
+                    "caching": "ReadWrite",
+                    "createOption": "FromImage",
+                    "deleteOption": "Delete",
+                    "managedDisk": {
+                      "storageAccountType": "StandardSSD_LRS"
+                    }
+                  },
+                  "dataDisks": [
+                    {
+                      "name": "[format('{0}_Data_Disk', variables('prefix'))]",
+                      "caching": "ReadWrite",
+                      "createOption": "Empty",
+                      "deleteOption": "Delete",
+                      "lun": 0,
+                      "diskSizeGB": 100,
+                      "managedDisk": {
+                        "storageAccountType": "StandardSSD_LRS"
+                      }
+                    }
+                  ]
+                },
+                "networkProfile": {
+                  "networkInterfaces": [
+                    {
+                      "id": "[resourceId('Microsoft.Network/networkInterfaces', format('{0}_NIC', variables('prefix')))]",
+                      "properties": {
+                        "primary": true
+                      }
+                    }
+                  ]
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/networkInterfaces', format('{0}_NIC', variables('prefix')))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "consoleURL": {
+              "type": "string",
+              "value": "[format('https://{0}/', reference(resourceId('Microsoft.Network/publicIPAddresses', format('{0}_PIP', variables('prefix'))), '2023-11-01').ipAddress)]"
+            },
+            "publicIP": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', format('{0}_PIP', variables('prefix'))), '2023-11-01').ipAddress]"
+            },
+            "privateIPAddress": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Network/networkInterfaces', format('{0}_NIC', variables('prefix'))), '2023-11-01').ipConfigurations[0].properties.privateIPAddress]"
+            },
+            "vmResourceId": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Compute/virtualMachines', format('{0}_VM', variables('prefix')))]"
+            },
+            "vmId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Compute/virtualMachines', format('{0}_VM', variables('prefix'))), '2023-09-01').vmId]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', format('{0}_RG', variables('prefix')))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "consoleURL": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, format('{0}_RG', variables('prefix'))), 'Microsoft.Resources/deployments', format('{0}_Deployment', variables('prefix'))), '2025-04-01').outputs.consoleURL.value]"
+    },
+    "publicIP": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, format('{0}_RG', variables('prefix'))), 'Microsoft.Resources/deployments', format('{0}_Deployment', variables('prefix'))), '2025-04-01').outputs.publicIP.value]"
+    },
+    "privateIPAddress": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, format('{0}_RG', variables('prefix'))), 'Microsoft.Resources/deployments', format('{0}_Deployment', variables('prefix'))), '2025-04-01').outputs.privateIPAddress.value]"
+    },
+    "vmResourceId": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, format('{0}_RG', variables('prefix'))), 'Microsoft.Resources/deployments', format('{0}_Deployment', variables('prefix'))), '2025-04-01').outputs.vmResourceId.value]"
+    },
+    "vmId": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, format('{0}_RG', variables('prefix'))), 'Microsoft.Resources/deployments', format('{0}_Deployment', variables('prefix'))), '2025-04-01').outputs.vmId.value]"
+    }
+  }
+}

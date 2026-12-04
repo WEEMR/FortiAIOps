@@ -18,7 +18,7 @@ param subnetCidr string = '10.250.17.0/24'
 param privateIP string = '10.250.17.10'
 param labInstance string = newGuid()
 
-var prefix = '${username}_Bicep_FortiAIOps'
+var prefix = '${username}_FortiAIOps'
 var tags = {
   Owner: username
   environment: '${prefix}_LAB'

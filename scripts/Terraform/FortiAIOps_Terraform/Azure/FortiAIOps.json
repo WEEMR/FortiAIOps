@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "1548170990304122213"
+      "templateHash": "14472997966020089661"
     }
   },
   "parameters": {
@@ -51,7 +51,7 @@
     }
   },
   "variables": {
-    "prefix": "[format('{0}_Bicep_FortiAIOps', parameters('username'))]",
+    "prefix": "[format('{0}_FortiAIOps', parameters('username'))]",
     "tags": {
       "Owner": "[parameters('username')]",
       "environment": "[format('{0}_LAB', variables('prefix'))]",
@@ -110,7 +110,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "18137861626489815933"
+              "templateHash": "7077822297396373307"
             }
           },
           "parameters": {
@@ -154,7 +154,7 @@
                 }
               }
             ],
-            "prefix": "[format('{0}_Bicep_FortiAIOps', parameters('username'))]",
+            "prefix": "[format('{0}_FortiAIOps', parameters('username'))]",
             "managementSource": "[format('{0}/32', parameters('managementIPv4'))]",
             "publisher": "fortinet",
             "offer": "fortinet-fortiaiops",
@@ -301,7 +301,7 @@
                   "vmSize": "Standard_F8s_v2"
                 },
                 "osProfile": {
-                  "computerName": "[format('{0}-Bicep-FortiAIOps-VM', parameters('username'))]",
+                  "computerName": "[format('{0}-FortiAIOps-VM', parameters('username'))]",
                   "adminUsername": "[parameters('username')]",
                   "adminPassword": "[parameters('adminPassword')]",
                   "linuxConfiguration": {

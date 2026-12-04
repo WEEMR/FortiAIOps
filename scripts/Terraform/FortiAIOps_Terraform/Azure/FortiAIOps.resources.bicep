@@ -9,7 +9,7 @@ param subnetCidr string
 param privateIP string
 param location string = resourceGroup().location
 
-var prefix = '${username}_Bicep_FortiAIOps'
+var prefix = '${username}_FortiAIOps'
 var managementSource = '${managementIPv4}/32'
 var publisher = 'fortinet'
 var offer = 'fortinet-fortiaiops'
@@ -132,7 +132,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2023-09-01' = {
     diagnosticsProfile: { bootDiagnostics: { enabled: true } }
     hardwareProfile: { vmSize: 'Standard_F8s_v2' }
     osProfile: {
-      computerName: '${username}-Bicep-FortiAIOps-VM'
+      computerName: '${username}-FortiAIOps-VM'
       adminUsername: username
       adminPassword: adminPassword
       linuxConfiguration: { disablePasswordAuthentication: false }

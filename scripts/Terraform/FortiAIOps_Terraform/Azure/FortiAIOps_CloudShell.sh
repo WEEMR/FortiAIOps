@@ -6,8 +6,8 @@ set -euo pipefail
 umask 077
 export AZURE_CORE_COLLECT_TELEMETRY=no AZURE_LOGGING_ENABLE_LOG_FILE=no
 export AZURE_CORE_ONLY_SHOW_ERRORS=yes
-release_version=2026-12-04.10
-template_sha=cb2cea71de8e401494db67b0299c4d4724a19e091be68c79206cf849203b45d8
+release_version=2026-12-04.12
+template_sha=6c96829b9b91781a53c2fa7d23d23893ec78b7f7738e7429695d08f34deb1034
 image=fortinet:fortinet-fortiaiops:fortinet_fortiaiops-vm
 family=FortiAIOps-Bicep-v1
 guide_username= guide_ip= username= region=eastus
@@ -90,14 +90,17 @@ lookup_target() {
     subscription=$(jq -er 'select(.state=="Enabled" and .environmentName=="AzureCloud") | .id' <<<"$account")
     [[ $subscription =~ $uuid_re ]] || fail 'Select an enabled Azure public-cloud subscription.'
     subscription_name=$(jq -er '.name' <<<"$account")
-    prefix=${username}_Bicep_FortiAIOps
+    sid_base=/subscriptions/$subscription/providers/Microsoft.Resources/deploymentStacks
+    use_prefix "${username}_FortiAIOps"
+}
+use_prefix() {
+    prefix=$1
     group=${prefix}_RG
     gid=/subscriptions/$subscription/resourceGroups/$group
     vmid=$gid/providers/Microsoft.Compute/virtualMachines/${prefix}_VM
-    sid_base=/subscriptions/$subscription/providers/Microsoft.Resources/deploymentStacks
 }
 stacks() {
-    azlab stack sub list --query "[?starts_with(name, '$prefix-')].name" -o json
+    azlab stack sub list --query "[?starts_with(name, '$1-')].name" -o json
 }
 get_template() {
     local adjacent
@@ -124,7 +127,7 @@ group_exists() {
 }
 create_scope() {
     local matches
-    matches=$(stacks)
+    matches=$(stacks "$prefix")
     jq -e 'type=="array" and length==0' <<<"$matches" >/dev/null || fail 'A stack for this username already exists. Use Verify or Destroy.'
     group_exists
     if [[ $group_present == true ]]; then
@@ -232,10 +235,28 @@ create_lab() {
     printf '%s created. Select Verify for access details.\n' "$group"
 }
 get_stack() {
-    local matches
-    matches=$(stacks)
-    stack=$(jq -er 'select(type=="array" and length==1) | .[0] | strings' <<<"$matches") ||
-        fail 'Expected one Bicep stack for this username. Inspect Deployment stacks in the selected subscription.'
+    local current legacy matches legacy_prefix=${username}_Bicep_FortiAIOps choice
+    current=$(stacks "$prefix")
+    legacy=$(stacks "$legacy_prefix")
+    for matches in "$current" "$legacy"; do
+        jq -e 'type=="array" and length<=1 and all(.[]; type=="string")' <<<"$matches" >/dev/null ||
+            fail 'Ambiguous stack inventory. Inspect Deployment stacks in this subscription.'
+    done
+    current=$(jq -r '.[0] // empty' <<<"$current")
+    legacy=$(jq -r '.[0] // empty' <<<"$legacy")
+    if [[ -n $current && -n $legacy ]]; then
+        printf 'Two labs exist for this username. Select the resource group:\n  1) %s_RG\n  2) %s_RG (legacy)\n' "$prefix" "$legacy_prefix"
+        choice=$(prompt 'Lab' '') || fail 'No lab selected.'
+        case $choice in 1) legacy= ;; 2) current= ;; *) fail 'No lab selected.' ;; esac
+    fi
+    if [[ -n $current ]]; then
+        stack=$current
+    elif [[ -n $legacy ]]; then
+        use_prefix "$legacy_prefix"
+        stack=$legacy
+    else
+        fail 'No deployment stack found for this username in the selected subscription.'
+    fi
     instance=${stack#"$prefix-"}
     [[ $stack == "$prefix-$instance" && $instance =~ $uuid_re ]] || fail 'Unexpected deployment stack name.'
     stack_id=$sid_base/$stack
@@ -264,7 +285,7 @@ snapshot() {
         | ([$s.resources[]?.id | ascii_downcase] | sort) as $ids
         | select(($ids-$allowed)==[] and ($ids|unique)==$ids)
         | {instance:$instance,status:$s.provisioningState,ids:$ids}' ||
-        fail 'Stack scope, protections or managed resources differ from the selected Bicep lab.'
+        fail 'Stack scope, protections or managed resources differ from the selected Azure lab.'
 }
 verify_lab() {
     local snap vm power provision pub priv
