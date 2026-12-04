@@ -81,6 +81,8 @@ lookup_target() {
     if [[ $selected == create ]]; then
         choose_create_settings
         create_ip=$(public_ip "$create_ip")
+    elif [[ $action == destroy-review ]]; then
+        username=$guide_username
     else
         prompt_identity
     fi
@@ -100,7 +102,13 @@ use_prefix() {
     vmid=$gid/providers/Microsoft.Compute/virtualMachines/${prefix}_VM
 }
 stacks() {
-    azlab stack sub list --query "[?starts_with(name, '$1-')].name" -o json
+    azlab stack sub list --query '[].{name:name,location:location}' -o json |
+        jq -ec --arg current "$1-" --arg legacy "${2:-$1}-" '
+            def matches_prefix($p): (.name | ascii_downcase) | startswith($p | ascii_downcase);
+            if type != "array" then error("Invalid Azure stack inventory") else
+                [.[] | select(matches_prefix($current) or matches_prefix($legacy))]
+                | sort_by([(matches_prefix($current) | not), .name, .location])
+            end'
 }
 get_template() {
     local adjacent
@@ -183,9 +191,29 @@ secure_parameters() {
         . as $p | $ARGS.named + {adminPassword:$p} | map_values({value:.}) | {parameters:.}' >"$work/params.json" ||
         fail 'Could not prepare the deployment parameters.'
 }
+create_error_codes() {
+    # Azure diagnostics can contain submitted values. Emit only recognized service codes.
+    jq -Rrs '
+        [scan("\\b(?:DeploymentStackTenantRegistrationFailed|AuthorizationFailed|DenyAssignmentAuthorizationFailed|LinkedAuthorizationFailed|RequestDisallowedByPolicy|SubscriptionNotRegistered|MissingSubscriptionRegistration|MarketplacePurchaseEligibilityFailed|VMMarketplaceInvalidInput|SkuNotAvailable|AllocationFailed|OperationNotAllowed|QuotaExceeded|InvalidTemplateDeployment|InvalidTemplate|InvalidParameter)\\b")]
+        | unique | join(", ")'
+}
+report_create_failure() {
+    local name=$1 codes=$2 stack_resource=$sid_base/$1
+    if [[ -z $codes ]]; then
+        codes=$(azlab monitor activity-log list --resource-id "$stack_resource" --status Failed --offset 2h \
+            --max-events 10 --query '[].properties.statusMessage' -o tsv 2>/dev/null | create_error_codes) || codes=
+    fi
+    printf 'Create did not complete. Stack: %s\n' "$name" >&2
+    if [[ -n $codes ]]; then printf 'Azure error: %s\n' "$codes" >&2; fi
+    if [[ $codes == *DeploymentStackTenantRegistrationFailed* ]]; then
+        printf 'Azure could not register this tenant for deployment stacks. Retry later with the same protections. If it persists, contact Azure support.\n' >&2
+    fi
+    printf 'See this stack’s failed operation in the subscription Activity Log. If a stack exists, use Verify or review it in Destroy.\n' >&2
+    return 1
+}
 create_lab() {
     local management=$create_ip vnet=10.250.17.0/24 subnet=10.250.17.0/24 private_ip=10.250.17.10
-    local version instance name choice
+    local version instance name choice codes
     local admin_user
     admin_user=$(printf '%s' "$username" | tr 'A-Z' 'a-z')
     case $admin_user in
@@ -224,38 +252,42 @@ create_lab() {
     secure_parameters
     create_scope
     printf 'Creating %s ...\n' "$name"
-    if ! azlab stack sub create --name "$name" --location "$region" --template-file "$work/template.json" \
+    if ! codes=$(azlab stack sub create --name "$name" --location "$region" --template-file "$work/template.json" \
         --parameters "$work/params.json" --action-on-unmanage deleteResources --deny-settings-mode denyWriteAndDelete \
         --deny-settings-apply-to-child-scopes --tags "Owner=$username" "ManagedBy=$family" "LabInstance=$instance" \
-        --output none </dev/null 2>/dev/null; then
-        fail "Create did not complete. Inspect deployment stack $name in Azure. Destroy can review a failed stack."
+        --output none </dev/null 2>&1 | create_error_codes); then
+        rm -f -- "$work/params.json"
+        report_create_failure "$name" "$codes"
+        return 1
     fi
     rm -f -- "$work/params.json"
     printf '%s created. Select Verify for access details.\n' "$group"
 }
 get_stack() {
-    local current legacy matches legacy_prefix=${username}_Bicep_FortiAIOps choice
-    current=$(stacks "$prefix")
-    legacy=$(stacks "$legacy_prefix")
-    for matches in "$current" "$legacy"; do
-        jq -e 'type=="array" and length<=1 and all(.[]; type=="string")' <<<"$matches" >/dev/null ||
-            fail 'Ambiguous stack inventory. Inspect Deployment stacks in this subscription.'
-    done
-    current=$(jq -r '.[0] // empty' <<<"$current")
-    legacy=$(jq -r '.[0] // empty' <<<"$legacy")
-    if [[ -n $current && -n $legacy ]]; then
-        printf 'Two labs exist for this username. Select the resource group:\n  1) %s_RG\n  2) %s_RG (legacy)\n' "$prefix" "$legacy_prefix"
+    local matches count choice selected_stack stack_region entered=$username
+    matches=$(stacks "$prefix" "${username}_Bicep_FortiAIOps") || fail 'Cannot read the stack inventory in this subscription.'
+    jq -e 'map(.name | ascii_downcase) | length == (unique | length)' <<<"$matches" >/dev/null || fail 'Ambiguous stack inventory. Inspect Deployment stacks in this subscription.'
+    count=$(jq length <<<"$matches")
+    (( count > 0 )) || fail 'No deployment stack found for this username in the selected subscription.'
+    choice=1
+    if (( count > 1 )); then
+        printf 'Choose the lab in this subscription:\n'
+        jq -r 'to_entries[] | "  \(.key + 1)) \(.value.name)  (\(.value.location))"' <<<"$matches"
         choice=$(prompt 'Lab' '') || fail 'No lab selected.'
-        case $choice in 1) legacy= ;; 2) current= ;; *) fail 'No lab selected.' ;; esac
+        [[ -n $choice ]] || fail 'No lab selected.'
     fi
-    if [[ -n $current ]]; then
-        stack=$current
-    elif [[ -n $legacy ]]; then
-        use_prefix "$legacy_prefix"
-        stack=$legacy
-    else
-        fail 'No deployment stack found for this username in the selected subscription.'
-    fi
+    selected_stack=$(jq -ec --arg choice "$choice" 'to_entries[] | select((.key+1|tostring)==$choice) | .value' <<<"$matches") || fail 'No lab selected.'
+    stack=$(jq -er '.name' <<<"$selected_stack")
+    stack_region=$(jq -er '.location | select(test("^[a-z][a-z0-9]{1,31}$"))' <<<"$selected_stack") || fail 'Invalid stack region.'
+    username=${stack%%_*}
+    [[ $username =~ ^[A-Za-z][A-Za-z0-9]{0,23}$ ]] || fail 'Invalid stack owner name.'
+    jq -en --arg actual "$username" --arg entered "$entered" '($actual|ascii_downcase)==($entered|ascii_downcase)' >/dev/null || fail 'Stack owner name differs from the requested username.'
+    case $stack in
+        "${username}_FortiAIOps-"*) use_prefix "${username}_FortiAIOps" ;;
+        "${username}_Bicep_FortiAIOps-"*) use_prefix "${username}_Bicep_FortiAIOps" ;;
+        *) fail 'Unexpected deployment stack name.' ;;
+    esac
+    if [[ $action == destroy-review ]]; then region=$stack_region; fi
     instance=${stack#"$prefix-"}
     [[ $stack == "$prefix-$instance" && $instance =~ $uuid_re ]] || fail 'Unexpected deployment stack name.'
     stack_id=$sid_base/$stack
@@ -408,7 +440,10 @@ while [[ ${1:-} == --* ]]; do
 done
 [[ $# -le 1 ]] || fail 'Choose create, verify or destroy.'
 action=${1:-menu}
-case $action in menu|create|verify|destroy) ;; *) fail 'Choose create, verify or destroy.' ;; esac
+if [[ $action == destroy-review && ( -z $guide_username || -n $guide_ip ) ]]; then
+    fail 'Direct Destroy requires --username NAME.'
+fi
+case $action in menu|create|verify|destroy|destroy-review) ;; *) fail 'Choose create, verify or destroy.' ;; esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
@@ -422,6 +457,6 @@ while true; do
         case $choice in 1) selected=create ;; 2) selected=verify ;; 3) selected=destroy ;; 0) exit 0 ;; *) continue ;; esac
     fi
     lookup_target
-    case $selected in create) create_lab ;; verify) verify_lab ;; destroy) destroy_lab ;; esac
+    case $selected in create) create_lab ;; verify) verify_lab ;; destroy|destroy-review) destroy_lab ;; esac
     [[ $action == menu ]] || break
 done
