@@ -2,8 +2,8 @@
   "edition": "terraform",
   "files": {
     "FortiAIOps_MultiCloud_Terraform.zip": {
-      "sha256": "03c2facbf0ba3f863ae943ba347f2f5b80573b2be9a76004ab2d9973a5a0ebfe",
-      "size": 37655
+      "sha256": "721674718e7a6a4fc6c2ea9ed32539c0083950671eb3011a6093ce063b3fe781",
+      "size": 51262
     },
     "FortiAIOps_Terraform/.gitignore": {
       "sha256": "a04e55bc1081d40bc1f4b8a4cdb6434acc05db23a5130fbca5a8eb48836a2508",
@@ -57,6 +57,22 @@
       "sha256": "ab82694c9d90f391477c035adb1acdf50dc01cf3e429eb9d148bd6533aae6829",
       "size": 674
     },
+    "FortiAIOps_Terraform/Azure/FortiAIOps.bicep": {
+      "sha256": "61eaecb1c66e5638edf5d46d2694af6d041e341d8d7d5951e1791a9f4446f814",
+      "size": 1411
+    },
+    "FortiAIOps_Terraform/Azure/FortiAIOps.json": {
+      "sha256": "cb2cea71de8e401494db67b0299c4d4724a19e091be68c79206cf849203b45d8",
+      "size": 16552
+    },
+    "FortiAIOps_Terraform/Azure/FortiAIOps.resources.bicep": {
+      "sha256": "47a38e7edefcbfdd7eb22dbd623ba4a50e3166407371f3f184d6a3e2297dee27",
+      "size": 4645
+    },
+    "FortiAIOps_Terraform/Azure/FortiAIOps_CloudShell.sh": {
+      "sha256": "ed74f1f697ecbad2f3561e75b9395e1e7f8320535ddb4bee785f98f531500942",
+      "size": 21272
+    },
     "FortiAIOps_Terraform/Azure/output.tf": {
       "sha256": "f6d2f38c5e01981b69364756b27ff4865a1ca7ddbf3b91ae4569da9693cbd5f4",
       "size": 485
@@ -70,8 +86,8 @@
       "size": 1518
     },
     "FortiAIOps_Terraform/README.md": {
-      "sha256": "7741451225b8a00e8cd38629ae441bfa2119a1df94e6de9b017545860a68761e",
-      "size": 12481
+      "sha256": "92fe85bbd054b6e9abc0921b5f11d0c53b48f5cb160874c34ae2244d7d754e54",
+      "size": 15926
     },
     "FortiAIOps_Terraform/Shared_Resources/Management_Access.tf": {
       "sha256": "4b9b6f5abe634090a700345686520702e533e45c4cde47da0c521a8339a58639",
@@ -110,10 +126,10 @@
       "size": 4346
     },
     "SHA256SUMS": {
-      "sha256": "3e718595a6013683cf3adcc14219e7016e69e6b2c019b266f00274d3f728045c",
-      "size": 2947
+      "sha256": "0dc3a615fab91e8d520d49bd9b30f2ec6249490895388c0b624384f6c0a2f36c",
+      "size": 3404
     }
   },
   "schema_version": 1,
-  "version": "2026-12-04.7"
+  "version": "2026-12-04.8"
 }

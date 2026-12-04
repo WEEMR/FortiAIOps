@@ -20,6 +20,20 @@ The same case-preserving prefix applies to the subnet, network interface, intern
 
 CloudFormation owns this lab for its lifetime. Use stack change sets for updates. Changes requiring instance replacement can require a fresh stack because the primary ENI is exclusive to one instance. Terraform deployments have their own state and lifecycle.
 
+## Azure Cloud Shell (Bicep)
+
+Open Bash in Azure Cloud Shell with your target subscription selected. Use the guide’s verified launcher or run `bash Azure/FortiAIOps_CloudShell.sh` from the verified ZIP. The launcher accepts `--username NAME` and `--public-ip IPV4/32` as editable defaults. With no guide values, enter your username and the public IPv4 of your workstation or VPN.
+
+1. **Create.** Choose a region (default `eastus`). The launcher resolves the Fortinet plan’s latest regional image and pins the displayed numeric version for this creation. Review the subscription, group, VM, network and cost. Press Enter or **1** to create, **2** to cancel, or **3** to change the VNet, subnet, private address and management IPv4. Enter the Azure VM provisioning password at the hidden prompt after confirmation.
+2. **Verify.** Enter the same case-sensitive username and region. Check the stack status, VM provisioning and power state, actual image version, addresses and VM ID. Open the console URL from your permitted address. The reviewed Azure first-login instructions specify `admin` with an initially empty password. Set an appliance password at first login and consult the image’s FortiAIOps guide if the sign-in screen differs. Azure uses your case-preserving provisioning username and the password entered during Create.
+3. **Destroy.** Check the displayed subscription, stack and resource IDs. Press Enter or **1** to delete, or **2** to cancel. Azure deletes the stack-managed lab resources. The VM’s OS and data disks are configured for deletion with it. A failed creation can have a shorter inventory. The launcher retains the resource group to protect unrelated resources and reports any lab-named resources still present. An empty, owned group can be reused on the next Create.
+
+The lab group for `JDoe` is `JDoe_Bicep_FortiAIOps_RG`. Its subscription-level deployment stack has a unique suffix. Each launcher action checks scope and ownership. Deny assignments protect the lab resources and their children while the stack exists. The operator needs permission to deploy at subscription scope, create the resource group and lab resources, and manage deployment stacks **with deny settings**. Register `Microsoft.Compute` and `Microsoft.Network` and accept the Fortinet VM Marketplace terms in advance. Confirm regional VM availability, quota and licensing. [Microsoft deployment stack permissions](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/deployment-stacks)
+
+The VM uses `Standard_F8s_v2`, image-sized Standard SSD OS storage, a 100 GiB Standard SSD data disk and managed boot diagnostics. The East US estimate uses Linux PAYG at $0.338/hour, one Standard public IPv4 at $0.005/hour and $10.80/month in Standard SSD storage, assuming the previously observed 16 GiB OS disk and a 730-hour month. This gives approximately **$0.36/hour or $8.59/day**. Actual cost depends on region, image disk size, usage, transactions, licensing and subscription pricing. [Microsoft retail pricing](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices)
+
+The subscription template `Azure/FortiAIOps.bicep` references `Azure/FortiAIOps.resources.bicep`. The compiled `Azure/FortiAIOps.json` includes both and deploys without a Bicep compiler. Its default image version is `latest`. Use the Cloud Shell launcher to create the deployment stack managed by Verify and Destroy.
+
 ## Before you start
 
 - Install [Terraform](https://developer.hashicorp.com/terraform/install), version 1.6.2 or later within the 1.x series. Retain `.terraform.lock.hcl`; it pins AWS 6.18.0, AzAPI 2.13.0, and HTTP 3.5.0.
