@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.5
+release_version=2026-12-04.6
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
 reviewed_templates=(
@@ -15,6 +15,7 @@ reviewed_templates=(
 )
 marketplace_ami=/aws/service/marketplace/prod-acnx7tofs7mn6/latest
 username=
+guide_username=
 region=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
 stack_name=fortiaiops-lab
 
@@ -74,10 +75,13 @@ resolve_username_stack() {
     current_id=$(lookup_stack_id "$stack_name")
     legacy_id=$(lookup_stack_id "$legacy_name")
     if [[ -n $current_id && -n $legacy_id ]]; then
-        choice=$(prompt "Both $stack_name and $legacy_name exist. Enter the exact stack name")
+        heading 'Select a stack'
+        option 1 "$stack_name"
+        option 2 "$legacy_name"
+        choice=$(prompt 'Stack choice')
         case "$choice" in
-            "$stack_name") stack_ref=$current_id ;;
-            "$legacy_name") stack_name=$legacy_name; stack_ref=$legacy_id ;;
+            1|"$stack_name") stack_ref=$current_id ;;
+            2|"$legacy_name") stack_name=$legacy_name; stack_ref=$legacy_id ;;
             *) fail 'Selection did not match either stack.' ;;
         esac
     elif [[ -n $current_id ]]; then
@@ -86,7 +90,7 @@ resolve_username_stack() {
         stack_name=$legacy_name
         stack_ref=$legacy_id
     else
-        fail "No $stack_name or $legacy_name stack in $region. To use a custom stack name, press Enter at the username prompt."
+        fail "No $stack_name or $legacy_name stack in $region. Use the existing stack name option to select a different stack."
     fi
 }
 
@@ -97,6 +101,9 @@ choose_target() {
     [[ $region =~ ^[a-z]{2}(-[a-z0-9]+)+-[0-9]+$ ]] || fail 'Enter a valid AWS region.'
     if [[ $selected == create ]]; then
         input=$(prompt 'Username' "$username")
+    elif [[ -n $guide_username ]]; then
+        input=$(prompt 'Username (/stack for existing stack name)' "$username")
+        if [[ $input == /stack ]]; then input=; fi
     else
         input=$(prompt 'Username (Enter for stack name)')
     fi
@@ -330,7 +337,7 @@ deletable() {
 }
 
 destroy_lab() {
-    local target answer key
+    local target choice key
     identify_stack "$stack_ref"
     deletable
     target=$stack_id
@@ -342,12 +349,20 @@ destroy_lab() {
     if [[ -n $key ]]; then field 'SSH key to delete' "$key"; fi
     printf '\n'
     note 'Deletes the appliance and both disks, and releases the Elastic IP.'
-    printf '\nTo delete this stack, enter:\n\nDELETE %s\n\n' "$target"
-    answer=$(prompt 'Confirmation' '' "$confirm_color")
-    if [[ $answer != "DELETE $target" ]]; then
-        printf 'Destroy cancelled.\n'
-        return
-    fi
+    printf '\n'
+    option 1 'Delete'
+    option 2 'Cancel'
+    printf '\n'
+    while true; do
+        choice=$(prompt 'Delete choice' 1 "$confirm_color") || choice=2
+        case "$choice" in
+            1) break ;;
+            2)
+                printf 'Destroy cancelled.\n'
+                return ;;
+            *) printf 'Select 1 or 2.\n' >&2 ;;
+        esac
+    done
     identify_stack "$target"
     deletable
     aws_call cloudformation delete-stack --stack-name "$target"
@@ -357,7 +372,14 @@ destroy_lab() {
     success "$stack_name deleted."
 }
 
-[[ $# -le 1 ]] || fail 'Usage: bash FortiAIOps_CloudShell.sh [create|verify|destroy]'
+if [[ ${1:-} == --username ]]; then
+    [[ ${2:-} =~ ^[A-Za-z][A-Za-z0-9]{0,23}$ ]] ||
+        fail 'Username must start with a letter and contain up to 24 letters or numbers.'
+    guide_username=$2
+    username=$guide_username
+    shift 2
+fi
+[[ $# -le 1 ]] || fail 'Usage: bash FortiAIOps_CloudShell.sh [--username NAME] [create|verify|destroy]'
 action=${1:-menu}
 case "$action" in menu|create|verify|destroy) ;; *) fail 'Choose create, verify or destroy.' ;; esac
 work=$(mktemp -d)
