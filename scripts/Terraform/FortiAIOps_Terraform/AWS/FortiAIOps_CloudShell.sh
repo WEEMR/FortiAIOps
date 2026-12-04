@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.16
+release_version=2026-12-04.18
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
 reviewed_templates=(
@@ -324,9 +324,14 @@ create_lab() {
 
 show_boot_estimate() {
     heading 'Appliance startup'
-    note "Allow about $((boot_estimate / 60)) minutes for FortiAIOps to boot. Select 2 to verify EC2 health."
+    note 'The VM is running. FortiAIOps prepares its data disk, loads the Docker image,'
+    note 'and starts the application container. Allow 15–20 minutes for startup.'
+    printf '\n'
+    note 'While you wait, get your FortiAIOps license ready. You can apply it'
+    note 'once the web console is available.'
     [[ -t 0 && -t 1 ]] || return 0
-    note 'Press Enter to skip the timer.'
+    printf '\n'
+    note 'Press Enter to skip the timer. Choose 2 · Verify for the console URL.'
     monitor_progress boot "$boot_estimate"
 }
 
