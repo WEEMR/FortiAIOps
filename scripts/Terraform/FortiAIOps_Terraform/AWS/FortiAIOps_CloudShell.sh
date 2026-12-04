@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.20
+release_version=2026-12-04.21
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
 reviewed_templates=(
@@ -701,8 +701,8 @@ done
 [[ $# -le 1 ]] || fail 'Usage: bash FortiAIOps_CloudShell.sh [--username NAME] [--public-ip IPV4/32] [--region REGION] [create|verify|destroy]'
 action=${1:-menu}
 case "$action" in menu|create|verify|destroy) ;; *) fail 'Choose create, verify or destroy.' ;; esac
-if [[ -n $guide_region && ( $action != destroy || -z $guide_username ) ]]; then
-    fail 'Use --region with --username NAME and the destroy action to review a specific lab.'
+if [[ -n $guide_region && ( -z $guide_username || ( $action != verify && $action != destroy ) ) ]]; then
+    fail 'Use --region with --username NAME and the verify or destroy action.'
 fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

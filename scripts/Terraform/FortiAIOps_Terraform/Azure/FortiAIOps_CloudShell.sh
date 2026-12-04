@@ -2,6 +2,7 @@
 # Azure Cloud Shell (Bash). Use the adjacent verified ARM JSON or its immutable release.
 set +x
 set +a
+unset az_lab_password
 set -euo pipefail
 umask 077
 export AZURE_CORE_COLLECT_TELEMETRY=no AZURE_LOGGING_ENABLE_LOG_FILE=no
@@ -35,7 +36,7 @@ if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
 fi
 
 heading() { printf '\n%s%s%s\n' "$heading_color" "$1" "$reset"; }
-field()   { printf '  %-29s %s%s%s\n' "$1" "${3:-}" "$2" "${3:+$reset}"; }
+field()   { printf '  %-22s %s%s%s\n' "$1" "${3:-}" "$2" "${3:+$reset}"; }
 option()  { printf '  %s%s)%s %s\n' "$prompt_color" "$1" "$reset" "$2"; }
 note()    { printf '  %s%s%s\n' "$quiet_color" "$1" "$reset"; }
 success() { printf '\n%s%s%s\n' "$success_color" "$1" "$reset"; }
@@ -92,15 +93,26 @@ prompt_identity() {
     region=$(prompt 'Azure region' "$region")
     username=$(prompt 'Username' "${username:-$guide_username}" "$prompt_color" "$value_color")
 }
+read_vm_password() {
+    local entered
+    export -n entered
+    printf '  %sVM password%s' "$prompt_color" "$reset" >&2
+    if [[ -n $az_lab_password ]]; then printf ' [Enter to keep]' >&2; fi
+    printf ': ' >&2
+    IFS= read -r entered || fail 'Create cancelled.'
+    if [[ -n $entered ]]; then az_lab_password=$entered; fi
+    [[ -n $az_lab_password ]] || fail 'Enter an Azure VM provisioning password.'
+}
 choose_create_settings() {
     local choice
     username=${username:-$guide_username}
     create_ip=$guide_ip
+    heading 'Create settings'
     if [[ -n $username && -n $create_ip ]]; then
-        heading 'Create settings'
         field 'Azure region' "$region"
         field 'Username' "$username" "$value_color"
         field 'Public IPv4' "$create_ip" "$value_color"
+        read_vm_password
         printf '\n'
         option 1 'Continue'
         option 2 'Edit settings'
@@ -115,12 +127,14 @@ choose_create_settings() {
     fi
     prompt_identity
     create_ip=$(prompt 'Public IPv4' "$create_ip" "$prompt_color" "$value_color")
+    create_ip=$(public_ip "$create_ip")
+    read_vm_password
 }
 lookup_target() {
     if [[ $selected == create ]]; then
         choose_create_settings
         create_ip=$(public_ip "$create_ip")
-    elif [[ $action == destroy-review ]]; then
+    elif [[ $action == destroy-review || $action == verify-review ]]; then
         username=$guide_username
     else
         prompt_identity
@@ -213,16 +227,6 @@ prerequisites() {
     [[ $terms == true ]] || fail 'Review and accept this Fortinet VM plan in the selected subscription before running Create.'
 }
 secure_parameters() {
-    # Start with a non-exported shell local even if a caller exported a variable of the same name.
-    unset az_lab_password az_lab_repeat
-    local az_lab_password az_lab_repeat
-    printf '  %sAzure VM provisioning password%s: ' "$prompt_color" "$reset" >&2
-    IFS= read -rs az_lab_password || return 1
-    printf '\n  %sConfirm provisioning password%s: ' "$prompt_color" "$reset" >&2
-    IFS= read -rs az_lab_repeat || return 1
-    printf '\n' >&2
-    [[ -n $az_lab_password ]] || fail 'Enter an Azure VM provisioning password.'
-    [[ $az_lab_password == "$az_lab_repeat" ]] || fail 'The passwords differ.'
     # Bash builtin printf writes only to stdin. The CLI receives a file path, never the value.
     printf '%s' "$az_lab_password" | jq -eRs --arg username "$username" --arg location "$region" \
         --arg managementIPv4 "$management" --arg imageVersion "$version" --arg labInstance "$instance" \
@@ -245,7 +249,7 @@ report_create_failure() {
     printf 'Create did not complete. Stack: %s\n' "$name" >&2
     if [[ -n $codes ]]; then printf 'Azure error: %s\n' "$codes" >&2; fi
     if [[ $codes == *DeploymentStackTenantRegistrationFailed* ]]; then
-        printf 'Azure could not register this tenant for deployment stacks. Retry later with the same protections. If it persists, contact Azure support.\n' >&2
+        printf 'Azure could not register this tenant even with normal Azure permissions. Give Azure support the correlation ID from the failed Activity Log entry.\n' >&2
     fi
     printf 'See this stack’s failed operation in the subscription Activity Log. If a stack exists, use Verify or review it in Destroy.\n' >&2
     return 1
@@ -253,8 +257,8 @@ report_create_failure() {
 submit_stack() {
     local response
     if response=$(azlab stack sub create --name "$name" --location "$region" --template-file "$work/template.json" \
-        --parameters "$work/params.json" --action-on-unmanage deleteResources --deny-settings-mode denyWriteAndDelete \
-        --deny-settings-apply-to-child-scopes --tags "Owner=$username" "ManagedBy=$family" "LabInstance=$instance" \
+        --parameters "$work/params.json" --action-on-unmanage deleteResources --deny-settings-mode none \
+        --tags "LabAccess=AzureRBAC" "Owner=$username" "ManagedBy=$family" "LabInstance=$instance" \
         --query 'properties.provisioningState || provisioningState' -o tsv </dev/null 2>&1); then
         # Only the selected service state can reach the progress renderer.
         printf '%s\n' "$response" | jq -Rrs 'split("\n") | map(select(.=="Succeeded" or .=="Failed" or .=="Canceled")) | last // "Unconfirmed"'
@@ -347,6 +351,8 @@ while True:
 ' "$subscription" "$name"
 }
 create_lab() {
+    local az_lab_password=
+    lookup_target
     local management=$create_ip vnet=10.250.17.0/24 subnet=10.250.17.0/24 private_ip=10.250.17.10
     local version instance name choice codes
     local admin_user
@@ -362,10 +368,11 @@ create_lab() {
     name=$prefix-$instance
     while true; do
         heading 'Review Azure lab'
-        field 'Subscription' "$subscription_name ($subscription)"
+        field 'Subscription' "$subscription_name"
+        field 'Subscription ID' "$subscription"
         field 'Region / group' "$region / $(lab_name "$group")"
         field 'VM / size' "$(lab_name "${prefix}_VM") / Standard_F8s_v2"
-        field 'Marketplace image' "$image:$version"
+        field 'Marketplace image' "FortiAIOps $version"
         field 'OS / data disks' 'Image size / 100 GiB (Standard SSD LRS)'
         field 'Provisioning username' "$username" "$value_color"
         heading 'Network'
@@ -428,7 +435,7 @@ get_stack() {
         "${username}_Bicep_FortiAIOps-"*) use_prefix "${username}_Bicep_FortiAIOps" ;;
         *) fail 'Unexpected deployment stack name.' ;;
     esac
-    if [[ $action == destroy-review ]]; then region=$stack_region; fi
+    if [[ $action == destroy-review || $action == verify-review ]]; then region=$stack_region; fi
     instance=${stack#"$prefix-"}
     [[ $stack == "$prefix-$instance" && $instance =~ $uuid_re ]] || fail 'Unexpected deployment stack name.'
     stack_id=$sid_base/$stack
@@ -450,13 +457,16 @@ snapshot() {
             ($base+"Microsoft.Compute/virtualMachines/"+$p+"_VM"),
             ($base+"Microsoft.Resources/deployments/"+$p+"_Deployment")] | map(ascii_downcase)) as $allowed
         | select(($s.deploymentScope==null or ($s.deploymentScope|ascii_downcase)==($gid|split("/resourceGroups/")[0]|ascii_downcase))
-            and ($s.denySettings.mode|ascii_downcase)=="denywriteanddelete"
-            and $s.denySettings.applyToChildScopes==true and ($s.denySettings.excludedPrincipals // [])==[]
+            and (if .tags.LabAccess=="AzureRBAC" then
+                ($s.denySettings.mode|ascii_downcase)=="none" and ($s.denySettings.applyToChildScopes // false)==false
+              else .tags.LabAccess==null and ($s.denySettings.mode|ascii_downcase)=="denywriteanddelete"
+                and $s.denySettings.applyToChildScopes==true end)
+            and ($s.denySettings.excludedPrincipals // [])==[]
             and ((($s.denySettings.excludedActions // [])|map(ascii_downcase)) - ["*/read","microsoft.authorization/locks/delete"])==[] and ($s.bypassStackOutOfSyncError // false)==false)
         | select(($s.resources|type)=="array" or (($s.resources==null) and $s.provisioningState=="Failed"))
         | ([$s.resources[]?.id | ascii_downcase] | sort) as $ids
         | select(($ids-$allowed)==[] and ($ids|unique)==$ids)
-        | {instance:$instance,status:$s.provisioningState,ids:$ids}' ||
+        | {instance:$instance,status:$s.provisioningState,access:$s.denySettings.mode,ids:$ids}' ||
         fail 'Stack scope, protections or managed resources differ from the selected Azure lab.'
 }
 verify_lab() {
@@ -666,10 +676,10 @@ while [[ ${1:-} == --* ]]; do
 done
 [[ $# -le 1 ]] || fail 'Choose create, verify or destroy.'
 action=${1:-menu}
-if [[ $action == destroy-review && ( -z $guide_username || -n $guide_ip ) ]]; then
-    fail 'Direct Destroy requires --username NAME.'
+if [[ $action == destroy-review || $action == verify-review ]]; then
+    [[ -n $guide_username && -z $guide_ip ]] || fail "Direct ${action%-review} requires --username NAME."
 fi
-case $action in menu|create|verify|destroy|destroy-review) ;; *) fail 'Choose create, verify or destroy.' ;; esac
+case $action in menu|create|verify|verify-review|destroy|destroy-review) ;; *) fail 'Choose create, verify or destroy.' ;; esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
@@ -685,7 +695,10 @@ while true; do
         choice=$(prompt 'Selection' 1) || exit 0
         case $choice in 1) selected=create ;; 2) selected=verify ;; 3) selected=destroy ;; 0) exit 0 ;; *) continue ;; esac
     fi
-    lookup_target
-    case $selected in create) create_lab ;; verify) verify_lab ;; destroy|destroy-review) destroy_lab ;; esac
+    case $selected in
+        create) create_lab ;;
+        verify|verify-review) lookup_target; verify_lab ;;
+        destroy|destroy-review) lookup_target; destroy_lab ;;
+    esac
     [[ $action == menu ]] || break
 done

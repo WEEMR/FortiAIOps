@@ -32,7 +32,7 @@ var tags = {
   LabInstance: instance
   environment: '${prefix}_LAB'
 }
-var labTemplate = 'https://raw.githubusercontent.com/WEEMR/FortiAIOps/terraform-2026-12-04.13/scripts/Terraform/releases/2026-12-04.13/FortiAIOps_Terraform/Azure/FortiAIOps.json'
+var labTemplate = 'https://raw.githubusercontent.com/WEEMR/FortiAIOps/terraform-2026-12-04.21/scripts/Terraform/releases/2026-12-04.21/FortiAIOps_Terraform/Azure/FortiAIOps.json'
 
 // Claim a fresh group before handing the linked lab template to the stack.
 // An existing group's tags must never be rewritten to acquire ownership.
@@ -52,7 +52,7 @@ resource stack 'Microsoft.Resources/deploymentStacks@2024-03-01' = {
   #disable-next-line use-stable-resource-identifiers
   name: '${prefix}-${instance}'
   location: location
-  tags: tags
+  tags: union(tags, { LabAccess: 'AzureRBAC' })
   properties: {
     actionOnUnmanage: {
       resources: 'delete'
@@ -60,8 +60,7 @@ resource stack 'Microsoft.Resources/deploymentStacks@2024-03-01' = {
       managementGroups: 'detach'
     }
     denySettings: {
-      mode: 'denyWriteAndDelete'
-      applyToChildScopes: true
+      mode: 'none'
     }
     templateLink: { uri: labTemplate }
     parameters: {
