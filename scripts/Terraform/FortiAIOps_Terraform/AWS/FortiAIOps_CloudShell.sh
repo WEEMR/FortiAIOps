@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.6
+release_version=2026-12-04.7
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
 reviewed_templates=(
@@ -16,6 +16,7 @@ reviewed_templates=(
 marketplace_ami=/aws/service/marketplace/prod-acnx7tofs7mn6/latest
 username=
 guide_username=
+guide_public_cidr=
 region=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
 stack_name=fortiaiops-lab
 
@@ -173,7 +174,7 @@ create_lab() {
     local ami cidr size vpc subnet private_ip parameters choice created hourly daily
     local next_vpc next_subnet next_ip next_public next_cidr subnet_default
     get_template_file
-    cidr=$(prompt 'Public IPv4 (Copy /32 in the guide)')
+    cidr=$(prompt 'Public IPv4' "$guide_public_cidr")
     cidr=$(management_cidr "$cidr")
     ami=$(aws_call ssm get-parameter --name "$marketplace_ami" --query Parameter.Value --output text) ||
         fail "Cannot resolve the latest FortiAIOps Marketplace AMI in $region. Check ssm:GetParameter access and regional product availability."
@@ -372,14 +373,22 @@ destroy_lab() {
     success "$stack_name deleted."
 }
 
-if [[ ${1:-} == --username ]]; then
-    [[ ${2:-} =~ ^[A-Za-z][A-Za-z0-9]{0,23}$ ]] ||
-        fail 'Username must start with a letter and contain up to 24 letters or numbers.'
-    guide_username=$2
-    username=$guide_username
+while [[ ${1:-} == --* ]]; do
+    case "$1" in
+        --username)
+            [[ -z $guide_username ]] || fail 'Supply --username only once.'
+            [[ ${2:-} =~ ^[A-Za-z][A-Za-z0-9]{0,23}$ ]] ||
+                fail 'Username must start with a letter and contain up to 24 letters or numbers.'
+            guide_username=$2
+            username=$guide_username ;;
+        --public-ip)
+            [[ -z $guide_public_cidr ]] || fail 'Supply --public-ip only once.'
+            guide_public_cidr=$(management_cidr "${2:-}") ;;
+        *) fail "Unknown launcher option: $1" ;;
+    esac
     shift 2
-fi
-[[ $# -le 1 ]] || fail 'Usage: bash FortiAIOps_CloudShell.sh [--username NAME] [create|verify|destroy]'
+done
+[[ $# -le 1 ]] || fail 'Usage: bash FortiAIOps_CloudShell.sh [--username NAME] [--public-ip IPV4/32] [create|verify|destroy]'
 action=${1:-menu}
 case "$action" in menu|create|verify|destroy) ;; *) fail 'Choose create, verify or destroy.' ;; esac
 work=$(mktemp -d)
