@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.7
+release_version=2026-12-04.9
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
 reviewed_templates=(
@@ -19,6 +19,9 @@ guide_username=
 guide_public_cidr=
 region=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
 stack_name=fortiaiops-lab
+boot_estimate=480
+health_timeout=600
+health_interval=15
 
 heading_color= prompt_color= quiet_color= confirm_color= success_color= error_color= reset=
 if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
@@ -95,19 +98,47 @@ resolve_username_stack() {
     fi
 }
 
+choose_create_settings() {
+    local choice
+    region=us-east-1
+    create_cidr=$guide_public_cidr
+    if [[ -n $username && -n $create_cidr ]]; then
+        field 'AWS region' "$region"
+        field 'Username' "$username"
+        field 'Public IPv4' "$create_cidr"
+        printf '\n'
+        option 1 'Continue'
+        option 2 'Edit settings'
+        while true; do
+            choice=$(prompt 'Use these settings' 1)
+            case "$choice" in
+                1) return ;;
+                2) break ;;
+                *) note 'Choose 1 or 2.' ;;
+            esac
+        done
+    fi
+    region=$(prompt 'AWS region' "$region")
+    username=$(prompt 'Username' "$username")
+    create_cidr=$(prompt 'Public IPv4' "$create_cidr")
+    create_cidr=$(management_cidr "$create_cidr")
+}
+
 choose_target() {
     local input
-    if [[ $selected == create ]]; then region=us-east-1; fi
-    region=$(prompt 'AWS region' "$region")
-    [[ $region =~ ^[a-z]{2}(-[a-z0-9]+)+-[0-9]+$ ]] || fail 'Enter a valid AWS region.'
     if [[ $selected == create ]]; then
-        input=$(prompt 'Username' "$username")
-    elif [[ -n $guide_username ]]; then
-        input=$(prompt 'Username (/stack for existing stack name)' "$username")
-        if [[ $input == /stack ]]; then input=; fi
+        choose_create_settings
+        input=$username
     else
-        input=$(prompt 'Username (Enter for stack name)')
+        region=$(prompt 'AWS region' "$region")
+        if [[ -n $guide_username ]]; then
+            input=$(prompt 'Username (/stack for existing stack name)' "$username")
+            if [[ $input == /stack ]]; then input=; fi
+        else
+            input=$(prompt 'Username (Enter for stack name)')
+        fi
     fi
+    [[ $region =~ ^[a-z]{2}(-[a-z0-9]+)+-[0-9]+$ ]] || fail 'Enter a valid AWS region.'
     if [[ -n $input || $selected == create ]]; then
         [[ $input =~ ^[[:space:]]*([A-Za-z][A-Za-z0-9]{0,23})[[:space:]]*$ ]] ||
             fail 'Username must start with a letter and contain up to 24 letters or numbers.'
@@ -174,8 +205,7 @@ create_lab() {
     local ami cidr size vpc subnet private_ip parameters choice created hourly daily
     local next_vpc next_subnet next_ip next_public next_cidr subnet_default
     get_template_file
-    cidr=$(prompt 'Public IPv4' "$guide_public_cidr")
-    cidr=$(management_cidr "$cidr")
+    cidr=$create_cidr
     ami=$(aws_call ssm get-parameter --name "$marketplace_ami" --query Parameter.Value --output text) ||
         fail "Cannot resolve the latest FortiAIOps Marketplace AMI in $region. Check ssm:GetParameter access and regional product availability."
     [[ $ami =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]] ||
@@ -252,7 +282,40 @@ create_lab() {
     printf '\nCreating %s ...\n' "$stack_name"
     aws_call cloudformation wait stack-create-complete --stack-name "$created" ||
         fail 'Creation did not reach CREATE_COMPLETE during the wait. Review CloudFormation Events before retrying.'
-    success "$stack_name created. Select 2 to verify."
+    success "$stack_name created."
+    show_boot_estimate
+}
+
+show_boot_estimate() {
+    heading 'Appliance startup'
+    note "Allow about $((boot_estimate / 60)) minutes for FortiAIOps to boot. Select 2 to verify EC2 health."
+    [[ -t 0 && -t 1 ]] || return 0
+    note 'Press Enter to skip the timer.'
+    python3 -c '
+import math
+import select
+import sys
+import time
+
+duration = int(sys.argv[1])
+end = time.monotonic() + duration
+try:
+    while True:
+        remaining = max(0, math.ceil(end - time.monotonic()))
+        filled = 20 * (duration - remaining) // duration
+        bar = "#" * filled + "-" * (20 - filled)
+        print(f"\r  [{bar}]  {remaining // 60}:{remaining % 60:02d} remaining ", end="", flush=True)
+        if remaining == 0:
+            break
+        readable, _, _ = select.select([sys.stdin], [], [], 1)
+        if readable:
+            sys.stdin.readline()
+            break
+except KeyboardInterrupt:
+    sys.exit(130)
+finally:
+    print()
+' "$boot_estimate"
 }
 
 check_stack_id() {
@@ -289,7 +352,7 @@ PY
 }
 
 verify_lab() {
-    local instance state instance_check system_check label value
+    local instance label value
     identify_stack "$stack_ref"
     heading 'Stack'
     field 'Name' "$stack_name"
@@ -315,18 +378,68 @@ verify_lab() {
     note 'FortiAIOps 3.x: use the Physical ID as your first password, then change it.'
 
     heading 'EC2 health'
-    aws_call ec2 describe-instance-status --instance-ids "$instance" --include-all-instances --output json > "$work/health.json"
-    state=$(jq -r '.InstanceStatuses[0].InstanceState.Name // "pending"' "$work/health.json")
-    instance_check=$(jq -r '.InstanceStatuses[0].InstanceStatus.Status // "initializing"' "$work/health.json")
-    system_check=$(jq -r '.InstanceStatuses[0].SystemStatus.Status // "initializing"' "$work/health.json")
-    field 'EC2 state' "$state"
-    field 'Instance check' "$instance_check"
-    field 'System check' "$system_check"
+    wait_for_ec2_health "$instance"
+}
 
-    if [[ $state != running || $instance_check != ok || $system_check != ok ]]; then
-        fail 'EC2 checks are pending or impaired. Run Verify again after startup.'
-    fi
-    success 'EC2 checks passed.'
+wait_for_ec2_health() {
+    local instance=$1 start=$SECONDS remaining elapsed delay next_poll sample last_sample= state instance_check system_check rc
+    trap 'printf "\nVerification stopped.\n" >&2; exit 130' INT
+    while (( SECONDS - start < health_timeout )); do
+        remaining=$((health_timeout - SECONDS + start))
+        (( remaining > 0 )) || break
+        if timeout --foreground "$remaining" aws --region "$region" ec2 describe-instance-status \
+                --instance-ids "$instance" --include-all-instances --output json > "$work/health.json"; then
+            sample=$(jq -er --arg id "$instance" '.InstanceStatuses |
+                if type != "array" then error("Invalid EC2 status response")
+                elif length == 0 then {}
+                elif length == 1 and .[0].InstanceId == $id then .[0]
+                else error("Unexpected EC2 instance in status response") end |
+                [.InstanceState.Name, .InstanceStatus.Status, .SystemStatus.Status] |
+                map(. // "unavailable") | @tsv' "$work/health.json") || fail 'Could not read the EC2 status response.'
+        else
+            rc=$?
+            (( rc != 124 )) || break
+            (( rc != 130 )) || exit 130
+            fail 'Could not query EC2 health. Check the AWS error above.'
+        fi
+        IFS=$'\t' read -r state instance_check system_check <<< "$sample"
+        elapsed=$((SECONDS - start))
+        if [[ $sample != "$last_sample" ]]; then
+            printf '\n  Elapsed %d:%02d\n' "$((elapsed / 60))" "$((elapsed % 60))"
+            field 'EC2 state' "$state"
+            field 'Instance check' "$instance_check"
+            field 'System check' "$system_check"
+        fi
+        case "$state/$instance_check/$system_check" in
+            running/ok/ok) trap - INT; success 'EC2 checks passed.'; return ;;
+            */impaired/*|*/*/impaired) fail 'EC2 reports an impaired check. Open EC2 → Status and alarms.' ;;
+            stopped/*|stopping/*|shutting-down/*|terminated/*) fail "Instance is $state. Verification stopped." ;;
+        esac
+        if [[ $sample != "$last_sample" ]]; then
+            if [[ $sample == *unavailable* || $sample == *insufficient-data* || $sample == *not-applicable* ]]; then
+                note 'EC2 has not reported all checks yet.'
+            else
+                note 'EC2 checks are still running.'
+            fi
+        fi
+        last_sample=$sample
+        delay=$((health_timeout - elapsed))
+        (( delay > 0 )) || break
+        (( delay <= health_interval )) || delay=$health_interval
+        if [[ -t 1 ]]; then
+            next_poll=$((SECONDS + delay))
+            while (( SECONDS < next_poll )); do
+                elapsed=$((SECONDS - start))
+                printf '\r  Elapsed %d:%02d · Next check in %2ds · Ctrl-C to stop ' "$((elapsed / 60))" "$((elapsed % 60))" "$((next_poll - SECONDS))"
+                sleep 1
+            done
+            printf '\n'
+        else
+            printf '  Next check in %ds · Ctrl-C to stop\n' "$delay"
+            sleep "$delay"
+        fi
+    done
+    fail 'Timed out waiting for EC2 health after 10 minutes. Open EC2 → Status and alarms.'
 }
 
 deletable() {
