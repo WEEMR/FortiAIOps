@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.3
+release_version=2026-12-04.4
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
 reviewed_templates=(
@@ -18,24 +18,35 @@ username=
 region=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
 stack_name=fortiaiops-lab
 
-heading_color= prompt_color= confirm_color= success_color= error_color= reset=
+heading_color= prompt_color= quiet_color= confirm_color= success_color= error_color= reset=
 if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
     heading_color=$'\033[1;36m'
     prompt_color=$'\033[36m'
-    confirm_color=$'\033[1;33m'
-    success_color=$'\033[1;32m'
-    error_color=$'\033[1;31m'
+    confirm_color=$'\033[33m'
+    success_color=$'\033[32m'
+    error_color=$'\033[31m'
     reset=$'\033[0m'
+    case "$TERM" in
+        *256color*|*direct*)
+            heading_color=$'\033[1;38;5;110m'
+            prompt_color=$'\033[38;5;110m'
+            quiet_color=$'\033[38;5;245m'
+            confirm_color=$'\033[38;5;179m'
+            success_color=$'\033[38;5;108m'
+            error_color=$'\033[38;5;167m' ;;
+    esac
 fi
 
 heading() { printf '\n%s%s%s\n' "$heading_color" "$1" "$reset"; }
-field()   { printf '  %-28s %s\n' "$1" "$2"; }
+field()   { printf '  %-29s %s\n' "$1" "$2"; }
+option()  { printf '  %s%s)%s %s\n' "$prompt_color" "$1" "$reset" "$2"; }
+note()    { printf '  %s%s%s\n' "$quiet_color" "$1" "$reset"; }
 success() { printf '\n%s%s%s\n' "$success_color" "$1" "$reset"; }
 fail()    { printf '\n%s%s%s\n' "$error_color" "$*" "$reset" >&2; exit 1; }
 
 prompt() {
     local label=$1 default=${2:-} color=${3:-$prompt_color} value
-    printf '%s%s%s' "$color" "$label" "$reset" >&2
+    printf '  %s%s%s' "$color" "$label" "$reset" >&2
     if [[ -n $default ]]; then printf ' [%s]' "$default" >&2; fi
     printf ': ' >&2
     IFS= read -r value || return 1
@@ -119,11 +130,8 @@ get_template_file() {
         fail 'The template checksum differs from the approved release. Create cancelled.'
 }
 
-create_lab() {
-    local ami cidr customize size vpc subnet private_ip parameters answer created
-    get_template_file
-    cidr=$(prompt 'Public IPv4 (Copy /32 in the guide)')
-    cidr=$(python3 - "$cidr" <<'PYTHON'
+management_cidr() {
+    python3 - "$1" <<'PY'
 import ipaddress
 import sys
 
@@ -134,27 +142,11 @@ try:
 except ValueError:
     sys.exit("Enter your workstation or VPN's public IPv4 address, with or without /32.")
 print(f"{address}/32")
-PYTHON
-    )
-    ami=$(aws_call ssm get-parameter --name "$marketplace_ami" --query Parameter.Value --output text) ||
-        fail "Cannot resolve the latest FortiAIOps Marketplace AMI in $region. Check ssm:GetParameter access and regional product availability."
-    [[ $ami =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]] ||
-        fail "AWS Marketplace returned no valid FortiAIOps AMI for $region."
-    size=t3.2xlarge
-    vpc=10.250.17.0/24
-    subnet=$vpc
-    private_ip=10.250.17.10
-    customize=$(prompt 'Change instance or network settings? (y/N)' N)
-    case "$customize" in
-        y|Y|yes|Yes)
-            size=$(prompt 'Instance type' "$size")
-            vpc=$(prompt 'VPC CIDR' "$vpc")
-            subnet=$(prompt 'Subnet CIDR' "$vpc")
-            private_ip=$(prompt 'Private IPv4 address' "$private_ip") ;;
-        N|n|no|No) ;;
-        *) fail 'Enter y or N.' ;;
-    esac
-    python3 - "$vpc" "$subnet" "$private_ip" <<'PY'
+PY
+}
+
+valid_network() {
+    python3 - "$1" "$2" "$3" <<'PY'
 import ipaddress
 import sys
 
@@ -168,25 +160,84 @@ try:
 except ValueError as error:
     sys.exit("Invalid network input: " + str(error))
 PY
+}
+
+create_lab() {
+    local ami cidr size vpc subnet private_ip parameters choice created hourly daily
+    local next_vpc next_subnet next_ip next_public next_cidr subnet_default
+    get_template_file
+    cidr=$(prompt 'Public IPv4 (Copy /32 in the guide)')
+    cidr=$(management_cidr "$cidr")
+    ami=$(aws_call ssm get-parameter --name "$marketplace_ami" --query Parameter.Value --output text) ||
+        fail "Cannot resolve the latest FortiAIOps Marketplace AMI in $region. Check ssm:GetParameter access and regional product availability."
+    [[ $ami =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]] ||
+        fail "AWS Marketplace returned no valid FortiAIOps AMI for $region."
+    size=t3.2xlarge
+    vpc=10.250.17.0/24
+    subnet=$vpc
+    private_ip=10.250.17.10
+    # US East (N. Virginia): Linux On-Demand, one IPv4 and gp3 storage over a 730-hour month.
+    read -r hourly daily < <(LC_ALL=C awk 'BEGIN {
+        rate = 0.3328 + 0.005 + (17 + 100) * 0.08 / 730
+        printf "$%.2f $%.2f\n", rate, rate * 24
+    }')
+
+    while true; do
+        heading 'Review stack'
+        field 'Stack' "$stack_name"
+        field 'Account / region' "$account / $region"
+        printf '\n'
+        field 'Instance / AMI' "$size / $ami"
+        field 'OS / data disks' '17 GiB / 100 GiB (gp3)'
+        field 'SSH key to create' "${username}_FortiAIOps_Key"
+        field 'IAM role to create' "${username}_FortiAIOps_HelperRole_${region//-/_}"
+
+        heading 'Network'
+        field 'Management IPv4' "$cidr"
+        field 'VPC / subnet' "$vpc / $subnet"
+        field 'Private IP' "$private_ip"
+
+        heading 'Estimated cost (N. Virginia)'
+        field 'Per hour' "$hourly"
+        field 'Per day (24 hours)' "$daily"
+        note 'EC2, gp3 storage and one public IPv4.'
+        note 'Excludes surplus CPU credits, transfer, licensing and tax.'
+        if [[ $region != us-east-1 ]]; then note "Rates in $region may differ."; fi
+
+        printf '\n'
+        option 1 'Create'
+        option 2 'Cancel'
+        option 3 'Change network settings'
+        printf '\n'
+        choice=$(prompt 'Review choice') || choice=2
+        case "$choice" in
+            1) break ;;
+            2)
+                printf 'Create cancelled.\n'
+                return ;;
+            3)
+                heading 'Network settings'
+                next_vpc=$(prompt 'VPC CIDR' "$vpc")
+                subnet_default=$subnet
+                if [[ $subnet == "$vpc" ]]; then subnet_default=$next_vpc; fi
+                next_subnet=$(prompt 'Subnet CIDR' "$subnet_default")
+                next_ip=$(prompt 'Private IPv4 address' "$private_ip")
+                next_public=$(prompt 'Management IPv4' "$cidr")
+                if next_cidr=$(management_cidr "$next_public") && valid_network "$next_vpc" "$next_subnet" "$next_ip"; then
+                    vpc=$next_vpc
+                    subnet=$next_subnet
+                    private_ip=$next_ip
+                    cidr=$next_cidr
+                else
+                    printf 'Network changes discarded. Select 3 to edit again.\n' >&2
+                fi ;;
+            *) printf 'Select 1, 2, or 3.\n' >&2 ;;
+        esac
+    done
+
     parameters=$(jq -cn --arg FortiAIOpsAmi "$ami" --arg ManagementCIDR "$cidr" \
         --arg NamePrefix "$username" --arg InstanceType "$size" --arg VpcCIDR "$vpc" --arg SubnetCIDR "$subnet" \
         --arg PrivateIP "$private_ip" '$ARGS.named | to_entries | map({ParameterKey:.key, ParameterValue:.value})')
-    heading 'Review stack'
-    field 'Stack' "$stack_name"
-    field 'Account / region' "$account / $region"
-    field 'Instance / AMI' "$size / $ami"
-    field 'SSH key to create' "${username}_FortiAIOps_Key"
-    field 'OS / data disks' '17 GiB / 100 GiB (gp3)'
-    field 'Management access' "$cidr"
-    field 'VPC / subnet' "$vpc / $subnet"
-    field 'Private IP' "$private_ip"
-
-    printf '\nThe stack creates a named IAM role. AWS charges apply.\n'
-    answer=$(prompt 'Type CREATE to deploy' '' "$confirm_color")
-    if [[ $answer != CREATE ]]; then
-        printf 'Create cancelled.\n'
-        return
-    fi
     created=$(aws_call cloudformation create-stack --stack-name "$stack_name" \
         --template-body "file://$work/template.yaml" --parameters "$parameters" --capabilities CAPABILITY_NAMED_IAM \
         --tags Key=Application,Value=FortiAIOps "Key=UserPrefix,Value=$username" "Key=Name,Value=${username}_FortiAIOps" --query StackId --output text)
@@ -253,7 +304,8 @@ verify_lab() {
         field "$label" "$value"
     done
     field 'Physical ID (EC2 instance ID)' "$instance"
-    printf '\nFortiAIOps 3.x: use the Physical ID as the first password, then change it.\n'
+    printf '\n'
+    note 'FortiAIOps 3.x: use the Physical ID as your first password, then change it.'
 
     heading 'EC2 health'
     aws_call ec2 describe-instance-status --instance-ids "$instance" --include-all-instances --output json > "$work/health.json"
@@ -289,8 +341,9 @@ destroy_lab() {
     field 'Status' "$status"
     key=$(jq -r '.Stacks[0].Outputs[]? | select(.OutputKey == "KeyPairName") | .OutputValue' "$work/stack.json")
     if [[ -n $key ]]; then field 'SSH key to delete' "$key"; fi
-    printf '\nThis deletes the appliance and both disks and releases the Elastic IP.\n'
-    printf 'To confirm, enter the following line:\n\nDELETE %s\n\n' "$target"
+    printf '\n'
+    note 'Deletes the appliance and both disks, and releases the Elastic IP.'
+    printf '\nTo delete this stack, enter:\n\nDELETE %s\n\n' "$target"
     answer=$(prompt 'Confirmation' '' "$confirm_color")
     if [[ $answer != "DELETE $target" ]]; then
         printf 'Destroy cancelled.\n'
@@ -314,7 +367,12 @@ while true; do
     selected=$action
     if [[ $action == menu ]]; then
         heading 'FortiAIOps CloudFormation'
-        printf '\n  1) Create\n  2) Verify\n  3) Destroy\n\n  0) Exit\n\n'
+        printf '\n'
+        option 1 'Create'
+        option 2 'Verify'
+        option 3 'Destroy'
+        option 0 'Exit'
+        printf '\n'
         choice=$(prompt 'Selection') || exit 0
         case "$choice" in
             1) selected=create ;; 2) selected=verify ;; 3) selected=destroy ;; 0) exit 0 ;;
