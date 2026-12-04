@@ -4,9 +4,12 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-03.2
+release_version=2026-12-04.1
 template_name=FortiAIOps_CloudFormation.yaml
-template_sha=af0159b1f34deba8849587fda659f2df38a123be5451e8c19204979dafaee328
+template_sha=18245fe5bbdf7217b39a50e3304367e7be868065cc35f800086f3968b4efbe80
+legacy_template_sha=af0159b1f34deba8849587fda659f2df38a123be5451e8c19204979dafaee328
+marketplace_ami=/aws/service/marketplace/prod-acnx7tofs7mn6/latest
+username=
 region=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
 stack_name=fortiaiops-lab
 
@@ -26,9 +29,23 @@ prompt() {
 aws_call() { aws --region "$region" "$@"; }
 
 choose_target() {
+    local input
+    if [[ $selected == create ]]; then region=us-east-1; fi
     region=$(prompt 'AWS region' "$region")
     [[ $region =~ ^[a-z]{2}(-[a-z0-9]+)+-[0-9]+$ ]] || fail 'Enter a valid AWS region.'
-    stack_name=$(prompt 'Stack name' "$stack_name")
+    if [[ $selected == create ]]; then
+        input=$(prompt 'Your username (letters and numbers)' "$username")
+    else
+        input=$(prompt 'Username (press Enter to select an existing stack by name)')
+    fi
+    if [[ -n $input || $selected == create ]]; then
+        [[ $input =~ ^[[:space:]]*([A-Za-z][A-Za-z0-9]{0,23})[[:space:]]*$ ]] ||
+            fail 'Username must start with a letter and contain up to 24 letters or numbers.'
+        username=$(printf '%s' "${BASH_REMATCH[1]}" | LC_ALL=C tr 'A-Z' 'a-z')
+        stack_name="FortiAIOps-$username"
+    else
+        stack_name=$(prompt 'Existing stack name' "$stack_name")
+    fi
     [[ $stack_name =~ ^[a-zA-Z][a-zA-Z0-9-]{0,127}$ ]] || fail 'Enter a valid CloudFormation stack name.'
     account=$(aws_call sts get-caller-identity --query Account --output text)
     [[ $account =~ ^[0-9]{12}$ ]] || fail 'Could not establish the active AWS account.'
@@ -51,18 +68,34 @@ get_template_file() {
 }
 
 create_lab() {
-    local ami key cidr customize prefix size vpc subnet private_ip parameters answer created
+    local ami key cidr customize size vpc subnet private_ip parameters answer created
     get_template_file
-    ami=$(prompt 'Regional FortiAIOps AMI ID')
+    cidr=$(prompt 'Your browser public IPv4 (paste from Copy /32 in the guide)')
+    cidr=$(python3 - "$cidr" <<'PYTHON'
+import ipaddress
+import sys
+
+try:
+    address = ipaddress.IPv4Address(sys.argv[1].strip().removesuffix("/32"))
+    if not address.is_global or address.is_multicast:
+        raise ValueError
+except ValueError:
+    sys.exit("Enter your workstation or VPN's public IPv4 address, with or without /32.")
+print(f"{address}/32")
+PYTHON
+    )
+    ami=$(aws_call ssm get-parameter --name "$marketplace_ami" --query Parameter.Value --output text) ||
+        fail "Cannot resolve the latest FortiAIOps Marketplace AMI in $region. Check ssm:GetParameter access and regional product availability."
+    [[ $ami =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ ]] ||
+        fail "AWS Marketplace returned no valid FortiAIOps AMI for $region."
+    printf 'Latest FortiAIOps BYOL Marketplace AMI in %s: %s\n' "$region" "$ami"
     key=$(prompt 'Existing regional EC2 key-pair name')
-    cidr=$(prompt 'Trusted workstation or VPN IPv4 CIDR for SSH/HTTPS')
-    [[ $ami =~ ^ami-([0-9a-f]{8}|[0-9a-f]{17})$ && -n $key ]] || fail 'Supply a regional AMI ID and an existing key pair.'
-    prefix=fortilab; size=c6a.2xlarge; vpc=10.250.17.0/24; subnet=$vpc; private_ip=10.250.17.10
+    [[ -n $key ]] || fail 'Supply an existing regional EC2 key-pair name.'
+    size=c6a.2xlarge; vpc=10.250.17.0/24; subnet=$vpc; private_ip=10.250.17.10
     printf 'Defaults: %s, VPC/subnet %s, private IP %s, 17/100 GiB gp2 disks.\n' "$size" "$vpc" "$private_ip"
     customize=$(prompt 'Customize lab defaults? (y/N)' N)
     case "$customize" in
         y|Y|yes|Yes)
-            prefix=$(prompt 'Name prefix' "$prefix")
             size=$(prompt 'Instance type' "$size")
             vpc=$(prompt 'VPC CIDR' "$vpc")
             subnet=$(prompt 'Subnet CIDR' "$vpc")
@@ -70,16 +103,13 @@ create_lab() {
         N|n|no|No) ;;
         *) fail 'Enter y or N.' ;;
     esac
-    python3 - "$cidr" "$vpc" "$subnet" "$private_ip" <<'PY'
+    python3 - "$vpc" "$subnet" "$private_ip" <<'PY'
 import ipaddress
 import sys
 
 try:
-    management = ipaddress.IPv4Network(sys.argv[1], strict=False)
-    vpc, subnet = map(ipaddress.IPv4Network, sys.argv[2:4])
-    ip = ipaddress.IPv4Address(sys.argv[4])
-    if "/" not in sys.argv[1] or management.prefixlen == 0:
-        raise ValueError("management access requires an explicit /1 to /32 CIDR")
+    vpc, subnet = map(ipaddress.IPv4Network, sys.argv[1:3])
+    ip = ipaddress.IPv4Address(sys.argv[3])
     if not (16 <= vpc.prefixlen <= subnet.prefixlen <= 28 and subnet.subnet_of(vpc)):
         raise ValueError("the subnet must fit inside a /16 to /28 VPC")
     if ip not in subnet or int(ip) - int(subnet.network_address) < 4 or ip == subnet.broadcast_address:
@@ -88,15 +118,15 @@ except ValueError as error:
     sys.exit("Invalid network input: " + str(error))
 PY
     parameters=$(jq -cn --arg FortiAIOpsAmi "$ami" --arg KeyPairName "$key" --arg ManagementCIDR "$cidr" \
-        --arg NamePrefix "$prefix" --arg InstanceType "$size" --arg VpcCIDR "$vpc" --arg SubnetCIDR "$subnet" \
+        --arg NamePrefix "$username" --arg InstanceType "$size" --arg VpcCIDR "$vpc" --arg SubnetCIDR "$subnet" \
         --arg PrivateIP "$private_ip" '$ARGS.named | to_entries | map({ParameterKey:.key, ParameterValue:.value})')
     printf 'Create %s in %s/%s using %s, key %s, %s, management %s.\n' "$stack_name" "$account" "$region" "$ami" "$key" "$size" "$cidr"
-    printf 'Prefix %s, VPC %s, subnet %s, private IP %s. The stack creates a scoped IAM helper role. AWS charges apply.\n' "$prefix" "$vpc" "$subnet" "$private_ip"
+    printf 'Prefix %s, VPC %s, subnet %s, private IP %s. The stack creates a scoped IAM helper role. AWS charges apply.\n' "$username" "$vpc" "$subnet" "$private_ip"
     answer=$(prompt 'Type CREATE to submit')
     if [[ $answer != CREATE ]]; then printf 'Create cancelled.\n'; return; fi
     created=$(aws_call cloudformation create-stack --stack-name "$stack_name" \
         --template-body "file://$work/template.yaml" --parameters "$parameters" --capabilities CAPABILITY_IAM \
-        --tags Key=Application,Value=FortiAIOps --query StackId --output text)
+        --tags Key=Application,Value=FortiAIOps "Key=UserPrefix,Value=$username" --query StackId --output text)
     check_stack_id "$created"
     printf 'Submitted %s. Waiting for stack creation.\n' "$created"
     aws_call cloudformation wait stack-create-complete --stack-name "$created" ||
@@ -121,7 +151,7 @@ identify_stack() {
     check_stack_id "$stack_id"
     [[ $requested == "$stack_name" || $requested == "$stack_id" ]] || fail 'Stack identity changed.'
     aws_call cloudformation get-template --stack-name "$stack_id" --template-stage Original --output json > "$work/original.json"
-    python3 - "$work/original.json" "$template_sha" <<'PY'
+    python3 - "$work/original.json" "$template_sha" "$legacy_template_sha" <<'PY'
 import hashlib
 import json
 import sys
@@ -131,7 +161,7 @@ with open(sys.argv[1], encoding="utf-8") as source:
 if not isinstance(body, str):
     sys.exit("Cannot identify this stack as the reviewed FortiAIOps template.")
 body = body.replace("\r\n", "\n").removesuffix("\n") + "\n"
-if hashlib.sha256(body.encode()).hexdigest() != sys.argv[2]:
+if hashlib.sha256(body.encode()).hexdigest() not in sys.argv[2:]:
     sys.exit("This stack does not use the reviewed FortiAIOps template.")
 PY
     status=$(jq -er '.Stacks[0].StackStatus' "$work/stack.json")

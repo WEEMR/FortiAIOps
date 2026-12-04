@@ -10,8 +10,10 @@ Metadata:
 
 Parameters:
   FortiAIOpsAmi:
-    Type: AWS::EC2::Image::Id
-    Description: FortiAIOps EBS-backed AMI accessible to this account in this region.
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^ami-([0-9a-f]{8}|[0-9a-f]{17})$'
+    Description: Leave empty for the latest regional FortiAIOps BYOL Marketplace image. The launcher pins the ID shown at confirmation.
   KeyPairName:
     Type: AWS::EC2::KeyPair::KeyName
     Description: Existing EC2 key pair in the stack region.
@@ -41,6 +43,9 @@ Parameters:
     Default: 10.250.17.10
     Description: Available primary IPv4 address inside the subnet.
 
+Conditions:
+  UseMarketplaceImage: !Equals [!Ref FortiAIOpsAmi, '']
+
 Resources:
   VPC:
     Type: AWS::EC2::VPC
@@ -49,13 +54,13 @@ Resources:
       EnableDnsSupport: true
       EnableDnsHostnames: true
       Tags:
-        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_VPC'}
+        - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_VPC'}
         - {Key: Resources_Owner, Value: !Ref NamePrefix}
   Gateway:
     Type: AWS::EC2::InternetGateway
     Properties:
       Tags:
-        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_IGW'}
+        - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_IGW'}
         - {Key: Resources_Owner, Value: !Ref NamePrefix}
   AttachGateway:
     Type: AWS::EC2::VPCGatewayAttachment
@@ -132,7 +137,7 @@ Resources:
               if not tables:
                   raise Pending("The new VPC main route table is not visible yet.")
               table, = tables
-              return {"Zone": zones[1], "RootDevice": root, "MainTable": table["RouteTableId"]}
+              return {"Zone": zones[1], "RootDevice": root, "MainTable": table["RouteTableId"], "ImageId": p["ImageId"]}
 
           def tag(ec2, resource, name, **extra):
               tags = {"Name": name, **extra}
@@ -147,8 +152,8 @@ Resources:
                   ec2.revoke_security_group_ingress(GroupId=group_id, IpPermissions=group["IpPermissions"])
               if group["IpPermissionsEgress"]:
                   ec2.revoke_security_group_egress(GroupId=group_id, IpPermissions=group["IpPermissionsEgress"])
-              tag(ec2, group_id, p["Prefix"] + "_CF_FortiAIOps_Default_NSG", Owner=p["Prefix"])
-              tag(ec2, p["MainTable"], p["Prefix"] + "_CF_FortiAIOps_RT", Owner=p["Prefix"])
+              tag(ec2, group_id, p["Prefix"] + "_FortiAIOps_Default_NSG", Owner=p["Prefix"])
+              tag(ec2, p["MainTable"], p["Prefix"] + "_FortiAIOps_RT", Owner=p["Prefix"])
 
           def tag_disks(ec2, p):
               reservations = ec2.describe_instances(InstanceIds=[p["InstanceId"]])["Reservations"]
@@ -159,7 +164,7 @@ Resources:
               if instance["RootDeviceName"] not in volumes or "/dev/sdb" not in volumes:
                   raise Pending("The appliance disk mappings are not visible yet.")
               for device, suffix in [(instance["RootDeviceName"], "OS_Disk"), ("/dev/sdb", "Data_Disk")]:
-                  tag(ec2, volumes[device], p["Prefix"] + "_CF_FortiAIOps_" + suffix)
+                  tag(ec2, volumes[device], p["Prefix"] + "_FortiAIOps_" + suffix)
 
           class Pending(Exception):
               pass
@@ -201,7 +206,10 @@ Resources:
     Properties:
       ServiceToken: !GetAtt Helper.Arn
       ServiceTimeout: 120
-      ImageId: !Ref FortiAIOpsAmi
+      ImageId: !If
+        - UseMarketplaceImage
+        - '{{resolve:ssm:/aws/service/marketplace/prod-acnx7tofs7mn6/latest}}'
+        - !Ref FortiAIOpsAmi
       VpcId: !Ref VPC
       VpcCIDR: !Ref VpcCIDR
       SubnetCIDR: !Ref SubnetCIDR
@@ -246,7 +254,7 @@ Resources:
       CidrBlock: !Ref SubnetCIDR
       AvailabilityZone: !GetAtt MetadataLookup.Zone
       Tags:
-        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_Subnet'}
+        - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_Subnet'}
         - {Key: Owner, Value: !Ref NamePrefix}
   InternetRoute:
     Type: AWS::EC2::Route
@@ -263,11 +271,11 @@ Resources:
   ApplianceGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupName: !Sub '${NamePrefix}_CF_FortiAIOps_NSG'
+      GroupName: !Sub '${NamePrefix}_FortiAIOps_NSG'
       GroupDescription: FortiAIOps management and telemetry access
       VpcId: !Ref VPC
       Tags:
-        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_NSG'}
+        - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_NSG'}
         - {Key: Owner, Value: !Ref NamePrefix}
       SecurityGroupIngress:
         - {Description: SSH from management source, IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref ManagementCIDR}
@@ -284,13 +292,13 @@ Resources:
       GroupSet: [!Ref ApplianceGroup]
       PrivateIpAddress: !Ref PrivateIP
       Tags:
-        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_NIC'}
+        - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_NIC'}
         - {Key: Owner, Value: !Ref NamePrefix}
   Appliance:
     Type: AWS::EC2::Instance
     DependsOn: [VpcDefaults, InternetRoute, SubnetRouteTable]
     Properties:
-      ImageId: !Ref FortiAIOpsAmi
+      ImageId: !GetAtt MetadataLookup.ImageId
       InstanceType: !Ref InstanceType
       KeyName: !Ref KeyPairName
       NetworkInterfaces:
@@ -303,7 +311,7 @@ Resources:
           Ebs: {VolumeType: gp2, VolumeSize: 100, DeleteOnTermination: true}
       PropagateTagsToVolumeOnCreation: true
       Tags:
-        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_VM'}
+        - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_VM'}
         - {Key: hostname, Value: FortiAIOps}
         - {Key: FortiAIOpsStack, Value: !Ref 'AWS::StackId'}
   DiskNames:
@@ -319,7 +327,7 @@ Resources:
     Properties:
       Domain: vpc
       Tags:
-        - {Key: Name, Value: !Sub '${NamePrefix}_CF_FortiAIOps_PIP'}
+        - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_PIP'}
         - {Key: Owner, Value: !Ref NamePrefix}
   AssociateAddress:
     Type: AWS::EC2::EIPAssociation
