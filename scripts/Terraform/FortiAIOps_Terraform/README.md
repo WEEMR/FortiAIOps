@@ -4,13 +4,13 @@ Deploy FortiAIOps to AWS, Azure, or both from this folder. Each cloud has an ind
 
 ## AWS CloudFormation deployment
 
-To deploy a separate AWS lab, extract the verified project ZIP. In the CloudFormation console, select the AWS region containing your FortiAIOps AMI and EC2 key pair. Choose **Create stack**, then **Upload a template file**, and select [AWS/FortiAIOps_CloudFormation.yaml](AWS/FortiAIOps_CloudFormation.yaml).
+Open the [FortiAIOps guide](https://guides.fortinetpslab.com/fortiaiops) and copy the verified launcher command into AWS CloudShell. If you already extracted the verified project ZIP in CloudShell, run `bash AWS/FortiAIOps_CloudShell.sh` from the project root.
 
-1. Enter a stack name, the regional FortiAIOps AMI ID, the existing key-pair name and your trusted management IPv4 CIDR. For a single workstation use its public IPv4 with `/32`. If using CloudShell, supply the address of the workstation or VPN from which you will open the appliance.
-2. Review the lab defaults in the table below. The stack selects the second available standard Availability Zone. TCP 22 and 443 accept connections from the management CIDR, UDP 514 and 4013 accept IPv4 senders, and outbound IPv4 is unrestricted. The template uses `_CF_FortiAIOps_` in resource names.
-3. Review the resources and acknowledge IAM role creation. A stack helper resolves the AMI root device and VPC main route table, clears the default security group's rules and labels the individual disks. The appliance uses the dedicated security group. Choose **Submit** when ready.
-4. After **CREATE_COMPLETE**, open **Outputs → ApplianceURL**. For the FortiAIOps 3.x image, sign in as `admin` with the physical ID of **Appliance** from the **Resources** tab and change the password. Custom images can have different first-login credentials.
-5. To retire this lab, save any required appliance data, then delete this stack in CloudFormation. Deleting the stack terminates the appliance, deletes both disks and releases its Elastic IP.
+1. **Create** selects the region and a new stack name. Enter a regional FortiAIOps AMI, the name of an existing EC2 key pair and the trusted IPv4 CIDR of your workstation or VPN. For a single address use `/32`. Review the lab defaults and scoped IAM helper role, then type `CREATE`. Creation provisions a dedicated VPC, appliance, disks and Elastic IP.
+2. **Verify** shows the named stack's status, management URL and EC2 health checks. Open the URL from your trusted network. For the FortiAIOps 3.x image, sign in as `admin` with the physical ID of **Appliance** from the stack's **Resources** tab, then change the password. Custom images may use different initial credentials.
+3. **Destroy** displays the selected account, region and stack ARN. Save any data you need, then type `DELETE` followed by a space and that full ARN. CloudFormation terminates the appliance, deletes both disks and releases the Elastic IP. The launcher waits for completion.
+
+Verify and Destroy recognize top-level stacks created from the reviewed YAML, including the original console release. For console deployment, select **Create stack → Upload a template file** and choose [AWS/FortiAIOps_CloudFormation.yaml](AWS/FortiAIOps_CloudFormation.yaml). The template selects the second available standard Availability Zone and permits TCP 22 and 443 from the management CIDR, UDP 514 and 4013 from IPv4 senders, and outbound IPv4. The default security group is emptied. Choose **I acknowledge that AWS CloudFormation might create IAM resources** to authorize the scoped stack helper.
 
 CloudFormation owns this lab for its lifetime. Use stack change sets for updates. Changes requiring instance replacement can require a fresh stack because the primary ENI is exclusive to one instance. Terraform deployments have their own state and lifecycle.
 
