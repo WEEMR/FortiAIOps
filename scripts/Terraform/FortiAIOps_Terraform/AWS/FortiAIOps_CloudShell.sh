@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.11
+release_version=2026-12-04.16
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
 reviewed_templates=(
@@ -17,16 +17,18 @@ marketplace_ami=/aws/service/marketplace/prod-acnx7tofs7mn6/latest
 username=
 guide_username=
 guide_public_cidr=
+guide_region=
 region=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
 stack_name=fortiaiops-lab
-boot_estimate=480
+boot_estimate=1200
 health_timeout=600
 health_interval=15
 
-heading_color= prompt_color= quiet_color= confirm_color= success_color= error_color= reset=
+value_color= heading_color= prompt_color= quiet_color= confirm_color= success_color= error_color= reset=
 if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
     heading_color=$'\033[1;36m'
     prompt_color=$'\033[36m'
+    value_color=$'\033[1;33m'
     confirm_color=$'\033[33m'
     success_color=$'\033[32m'
     error_color=$'\033[31m'
@@ -35,6 +37,7 @@ if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
         *256color*|*direct*)
             heading_color=$'\033[1;38;5;110m'
             prompt_color=$'\033[38;5;110m'
+            value_color=$'\033[1;38;5;215m'
             quiet_color=$'\033[38;5;245m'
             confirm_color=$'\033[38;5;179m'
             success_color=$'\033[38;5;108m'
@@ -43,7 +46,7 @@ if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
 fi
 
 heading() { printf '\n%s%s%s\n' "$heading_color" "$1" "$reset"; }
-field()   { printf '  %-29s %s\n' "$1" "$2"; }
+field()   { printf '  %-29s %s%s%s\n' "$1" "${3:-}" "$2" "${3:+$reset}"; }
 option()  { printf '  %s%s)%s %s\n' "$prompt_color" "$1" "$reset" "$2"; }
 note()    { printf '  %s%s%s\n' "$quiet_color" "$1" "$reset"; }
 success() { printf '\n%s%s%s\n' "$success_color" "$1" "$reset"; }
@@ -52,7 +55,7 @@ fail()    { printf '\n%s%s%s\n' "$error_color" "$*" "$reset" >&2; exit 1; }
 prompt() {
     local label=$1 default=${2:-} color=${3:-$prompt_color} value
     printf '  %s%s%s' "$color" "$label" "$reset" >&2
-    if [[ -n $default ]]; then printf ' [%s]' "$default" >&2; fi
+    if [[ -n $default ]]; then printf ' [%s%s%s]' "${4:-}" "$default" "${4:+$reset}" >&2; fi
     printf ': ' >&2
     IFS= read -r value || return 1
     printf '%s' "${value:-$default}"
@@ -74,28 +77,51 @@ lookup_stack_id() {
 }
 
 resolve_username_stack() {
-    local current_id legacy_name legacy_id choice
+    local legacy_name name id choice i count=0
+    local names=() ids=()
     legacy_name="FortiAIOps-$(printf '%s' "$username" | LC_ALL=C tr 'A-Z' 'a-z')"
-    current_id=$(lookup_stack_id "$stack_name")
-    legacy_id=$(lookup_stack_id "$legacy_name")
-    if [[ -n $current_id && -n $legacy_id ]]; then
-        heading 'Select a stack'
-        option 1 "$stack_name"
-        option 2 "$legacy_name"
-        choice=$(prompt 'Stack choice')
-        case "$choice" in
-            1|"$stack_name") stack_ref=$current_id ;;
-            2|"$legacy_name") stack_name=$legacy_name; stack_ref=$legacy_id ;;
-            *) fail 'Selection did not match either stack.' ;;
-        esac
-    elif [[ -n $current_id ]]; then
-        stack_ref=$current_id
-    elif [[ -n $legacy_id ]]; then
-        stack_name=$legacy_name
-        stack_ref=$legacy_id
+    if aws_call cloudformation list-stacks --output json >"$work/stacks.json" 2>"$work/list-error"; then
+        jq -r --arg current "$stack_name" --arg legacy "$legacy_name" '
+            [.StackSummaries[] | select(.ParentId == null and .StackStatus != "DELETE_COMPLETE")
+             | (.StackName | ascii_downcase) as $name
+             | select($name == ($current | ascii_downcase) or $name == ($legacy | ascii_downcase))]
+            | unique_by(.StackId) | sort_by((.StackName | ascii_downcase) != ($current | ascii_downcase), .StackName)
+            | .[] | [.StackName, .StackId] | @tsv' "$work/stacks.json" >"$work/matches"
+    elif [[ $(<"$work/list-error") == *AccessDenied* ]]; then
+        note 'Case-insensitive lookup needs cloudformation:ListStacks. Checking exact names.'
+        : >"$work/matches"
+        for name in "$stack_name" "$legacy_name"; do
+            id=$(lookup_stack_id "$name")
+            if [[ -n $id ]]; then printf '%s\t%s\n' "$name" "$id" >>"$work/matches"; fi
+        done
     else
-        fail "No $stack_name or $legacy_name stack in $region. Use the existing stack name option to select a different stack."
+        fail "$(<"$work/list-error")"
     fi
+
+    while IFS=$'\t' read -r name id; do
+        check_stack_id "$id" "$name"
+        names[count]=$name
+        ids[count]=$id
+        count=$((count + 1))
+    done <"$work/matches"
+    (( count > 0 )) || fail "No FortiAIOps stack for $username in account $account, region $region."
+    if (( count == 1 )); then
+        stack_name=${names[0]}
+        stack_ref=${ids[0]}
+        return
+    fi
+
+    heading 'Select a stack'
+    for ((i=0; i<count; i++)); do option "$((i + 1))" "${names[i]}"; done
+    choice=$(prompt 'Stack choice')
+    for ((i=0; i<count; i++)); do
+        if [[ $choice == "$((i + 1))" || $choice == "${names[i]}" ]]; then
+            stack_name=${names[i]}
+            stack_ref=${ids[i]}
+            return
+        fi
+    done
+    fail 'Selection did not match a listed stack.'
 }
 
 choose_create_settings() {
@@ -104,8 +130,8 @@ choose_create_settings() {
     create_cidr=$guide_public_cidr
     if [[ -n $username && -n $create_cidr ]]; then
         field 'AWS region' "$region"
-        field 'Username' "$username"
-        field 'Public IPv4' "$create_cidr"
+        field 'Username' "$username" "$value_color"
+        field 'Public IPv4' "$create_cidr" "$value_color"
         printf '\n'
         option 1 'Continue'
         option 2 'Edit settings'
@@ -119,8 +145,8 @@ choose_create_settings() {
         done
     fi
     region=$(prompt 'AWS region' "$region")
-    username=$(prompt 'Username' "$username")
-    create_cidr=$(prompt 'Public IPv4' "$create_cidr")
+    username=$(prompt 'Username' "$username" "$prompt_color" "$value_color")
+    create_cidr=$(prompt 'Public IPv4' "$create_cidr" "$prompt_color" "$value_color")
     create_cidr=$(management_cidr "$create_cidr")
 }
 
@@ -129,10 +155,13 @@ choose_target() {
     if [[ $selected == create ]]; then
         choose_create_settings
         input=$username
+    elif [[ -n $guide_region ]]; then
+        region=$guide_region
+        input=$guide_username
     else
         region=$(prompt 'AWS region' "$region")
         if [[ -n $guide_username ]]; then
-            input=$(prompt 'Username (/stack for existing stack name)' "$username")
+            input=$(prompt 'Username (/stack for existing stack name)' "$username" "$prompt_color" "$value_color")
             if [[ $input == /stack ]]; then input=; fi
         else
             input=$(prompt 'Username (Enter for stack name)')
@@ -231,7 +260,7 @@ create_lab() {
         field 'IAM role to create' "${username}_FortiAIOps_HelperRole_${region//-/_}"
 
         heading 'Network'
-        field 'Management IPv4' "$cidr"
+        field 'Management IPv4' "$cidr" "$value_color"
         field 'VPC / subnet' "$vpc / $subnet"
         field 'Private IP' "$private_ip"
 
@@ -259,7 +288,7 @@ create_lab() {
                 if [[ $subnet == "$vpc" ]]; then subnet_default=$next_vpc; fi
                 next_subnet=$(prompt 'Subnet CIDR' "$subnet_default")
                 next_ip=$(prompt 'Private IPv4 address' "$private_ip")
-                next_public=$(prompt 'Management IPv4' "$cidr")
+                next_public=$(prompt 'Management IPv4' "$cidr" "$prompt_color" "$value_color")
                 if next_cidr=$(management_cidr "$next_public") && valid_network "$next_vpc" "$next_subnet" "$next_ip"; then
                     vpc=$next_vpc
                     subnet=$next_subnet
@@ -280,8 +309,15 @@ create_lab() {
         --tags Key=Application,Value=FortiAIOps "Key=UserPrefix,Value=$username" "Key=Name,Value=${username}_FortiAIOps" --query StackId --output text)
     check_stack_id "$created"
     printf '\nCreating %s ...\n' "$stack_name"
-    aws_call cloudformation wait stack-create-complete --stack-name "$created" ||
+    local wait_status
+    monitor_progress stack "$region" "$created" "$work/template.yaml" || {
+        wait_status=$?
+        if (( wait_status == 130 )); then
+            note 'Stopped monitoring. Check the stack in CloudFormation.'
+            exit 130
+        fi
         fail 'Creation did not reach CREATE_COMPLETE during the wait. Review CloudFormation Events before retrying.'
+    }
     success "$stack_name created."
     show_boot_estimate
 }
@@ -291,76 +327,166 @@ show_boot_estimate() {
     note "Allow about $((boot_estimate / 60)) minutes for FortiAIOps to boot. Select 2 to verify EC2 health."
     [[ -t 0 && -t 1 ]] || return 0
     note 'Press Enter to skip the timer.'
+    monitor_progress boot "$boot_estimate"
+}
+
+monitor_progress() {
     python3 -c '
+import json
 import math
 import os
+import re
 import select
+import shutil
+import subprocess
 import sys
 import time
 
-duration = int(sys.argv[1])
+interactive = sys.stdout.isatty()
 term = os.environ.get("TERM", "dumb")
-color = term != "dumb" and "NO_COLOR" not in os.environ
+color = interactive and term != "dumb" and "NO_COLOR" not in os.environ
 rich_color = color and ("256color" in term or "direct" in term or os.environ.get("COLORTERM") in ("truecolor", "24bit"))
-unicode_track = term != "dumb" and sys.stdout.encoding.lower().replace("-", "") == "utf8"
+unicode_track = interactive and term != "dumb" and sys.stdout.encoding.lower().replace("-", "") == "utf8"
 fill, rail = ("━", "─") if unicode_track else ("=", ".")
 tips = ("◉", "●", "◎", "●") if unicode_track else (">",)
 
 def tint(text, code):
     return f"\033[{code}m{text}\033[0m" if color and text else text
 
-def draw(elapsed, columns):
-    remaining = max(0, math.ceil(duration - elapsed))
-    seconds_done = duration - remaining
-    percent = f"{100 * seconds_done // duration:3d}%"
-    clock = f"{remaining // 60}:{remaining % 60:02d}"
-    label = "Boot estimate  " if columns >= 44 else ""
-    suffix = f"  {percent}  {clock} left"
-    width = min(42, columns - len(label) - len(suffix))
+def draw(label, fraction, value, detail, compact, elapsed, columns):
+    label = label + "  " if columns >= 44 else ""
+    width = min(42, columns - len(label) - len(value) - len(detail) - 4)
     if width < 5:
-        compact = f"{percent.strip()}  {clock}" if columns >= 10 else clock
         return compact[:columns]
 
-    filled = width * seconds_done // duration
+    filled = int(width * fraction) if fraction is not None else 0
     # Colour the completed track from deep teal to ice. Only the tip pulses.
     shades = ("38;5;37", "38;5;43", "38;5;79", "38;5;116", "38;5;159") if rich_color else ("36",)
     track = ""
     for index, shade in enumerate(shades):
         cells = (index + 1) * filled // len(shades) - index * filled // len(shades)
         track += tint(fill * cells, shade)
-    if remaining:
+    if filled < width:
         tip = tips[int(elapsed * 2) % len(tips)]
         track += tint(tip, "1;96") + tint(rail * (width - filled - 1), "38;5;243" if rich_color else "2")
-    return tint(label, "1") + track + "  " + tint(percent, "1;36") + "  " + clock + " left"
+    return tint(label, "1") + track + "  " + tint(value, "1;36") + "  " + detail
 
-start = time.monotonic()
-previous_width = 0
+def clock(seconds):
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+def columns():
+    return max(1, shutil.get_terminal_size((80, 24)).columns - 1)
+
+def boot(duration):
+    start = time.monotonic()
+    previous_width = 0
+    try:
+        while True:
+            elapsed = time.monotonic() - start
+            remaining = max(0, math.ceil(duration - elapsed))
+            fraction = (duration - remaining) / duration
+            percent = f"{100 * (duration - remaining) // duration:3d}%"
+            width = columns()
+            compact = percent.strip() + "  " + clock(remaining) if width >= 10 else clock(remaining)
+            line = draw("Boot estimate", fraction, percent, clock(remaining) + " left", compact, elapsed, width)
+            if width != previous_width and color:
+                print("\r\033[2K", end="")
+            print("\r" + line, end="", flush=True)
+            previous_width = width
+            if remaining == 0:
+                break
+            interval = 0.5 if unicode_track else 1
+            if select.select([sys.stdin], [], [], min(interval, duration - elapsed))[0]:
+                sys.stdin.readline()
+                break
+    finally:
+        print()
+
+def completed_resources(command, expected):
+    try:
+        response = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=6, check=True)
+        rows = json.loads(response.stdout)["StackResourceSummaries"]
+        if not isinstance(rows, list):
+            return None
+        return len({row["LogicalResourceId"] for row in rows
+                    if row["ResourceStatus"] == "CREATE_COMPLETE"} & expected)
+    except (subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        return None
+
+def stack(region, stack_id, template):
+    # The reviewed, checksum-pinned YAML declares the logical IDs at this indentation.
+    with open(template, encoding="utf-8") as stream:
+        resources = stream.read().split("\nResources:\n", 1)[1].split("\nOutputs:", 1)[0]
+    expected = set(re.findall(r"^  ([A-Za-z0-9]+):$", resources, re.MULTILINE))
+    aws = ["aws", "--region", region, "cloudformation"]
+    target = ["--stack-name", stack_id]
+    sample = aws + ["list-stack-resources"] + target + ["--output", "json"]
+    waiter = subprocess.Popen(aws + ["wait", "stack-create-complete"] + target, stdin=subprocess.DEVNULL)
+    start = next_poll = time.monotonic()
+    count = None
+    previous = ""
+    previous_length = 0
+    try:
+        while True:
+            result = waiter.poll()
+            if result is None and time.monotonic() >= next_poll:
+                count = completed_resources(sample, expected)
+                next_poll = time.monotonic() + 8
+                result = waiter.poll()
+            if result not in (0, None):
+                return 130 if result in (-2, 130) else 1
+
+            elapsed = time.monotonic() - start
+            duration = clock(int(elapsed)) + " elapsed"
+            if result == 0:
+                fraction, value = 1, "100%  Stack complete"
+            elif count is None:
+                fraction, value = None, "Waiting for resource status"
+            elif count == len(expected):
+                fraction, value = 1, f"{count}/{len(expected)}  Finalizing"
+            else:
+                fraction, value = count / len(expected), f"{count}/{len(expected)} resources"
+
+            if interactive:
+                width = columns()
+                line = draw("CloudFormation", fraction, value, duration, value + "  " + duration, elapsed, width)
+                length = len(re.sub(r"\x1b\[[0-9;]*m", "", line))
+                print("\r" + line + " " * max(0, min(previous_length, width) - length), end="", flush=True)
+                previous_length = length
+            elif value != previous:
+                print(f"  CloudFormation  {value}  {duration}", flush=True)
+            previous = value
+            if result == 0:
+                return 0
+            try:
+                waiter.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        if waiter.poll() is None:
+            waiter.terminate()
+            try:
+                waiter.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                waiter.kill()
+                waiter.wait()
+        if interactive:
+            print()
+
 try:
-    while True:
-        elapsed = time.monotonic() - start
-        columns = max(1, (os.get_terminal_size(sys.stdout.fileno()).columns or 80) - 1)
-        line = draw(elapsed, columns)
-        if columns != previous_width and color:
-            print("\r\033[2K", end="")
-        print("\r" + line, end="", flush=True)
-        previous_width = columns
-        if elapsed >= duration:
-            break
-        interval = 0.5 if unicode_track else 1
-        readable, _, _ = select.select([sys.stdin], [], [], min(interval, duration - elapsed))
-        if readable:
-            sys.stdin.readline()
-            break
+    if sys.argv[1] == "boot":
+        boot(int(sys.argv[2]))
+    else:
+        sys.exit(stack(*sys.argv[2:]))
 except KeyboardInterrupt:
     sys.exit(130)
-finally:
-    print()
-' "$boot_estimate"
+' "$@"
 }
 
 check_stack_id() {
+    local expected_name=${2:-$stack_name}
     case "$1" in
-        arn:aws*:cloudformation:"$region":"$account":stack/"$stack_name"/?*) ;;
+        arn:aws*:cloudformation:"$region":"$account":stack/"$expected_name"/?*) ;;
         *) fail 'The stack ID does not match the selected account, region and stack name.' ;;
     esac
 }
@@ -534,6 +660,9 @@ while [[ ${1:-} == --* ]]; do
                 fail 'Username must start with a letter and contain up to 24 letters or numbers.'
             guide_username=$2
             username=$guide_username ;;
+        --region)
+            [[ -z $guide_region && -n ${2:-} ]] || fail 'Supply one region with --region.'
+            guide_region=$2 ;;
         --public-ip)
             [[ -z $guide_public_cidr ]] || fail 'Supply --public-ip only once.'
             guide_public_cidr=$(management_cidr "${2:-}") ;;
@@ -541,9 +670,12 @@ while [[ ${1:-} == --* ]]; do
     esac
     shift 2
 done
-[[ $# -le 1 ]] || fail 'Usage: bash FortiAIOps_CloudShell.sh [--username NAME] [--public-ip IPV4/32] [create|verify|destroy]'
+[[ $# -le 1 ]] || fail 'Usage: bash FortiAIOps_CloudShell.sh [--username NAME] [--public-ip IPV4/32] [--region REGION] [create|verify|destroy]'
 action=${1:-menu}
 case "$action" in menu|create|verify|destroy) ;; *) fail 'Choose create, verify or destroy.' ;; esac
+if [[ -n $guide_region && ( $action != destroy || -z $guide_username ) ]]; then
+    fail 'Use --region with --username NAME and the destroy action to review a specific lab.'
+fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 while true; do
