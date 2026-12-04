@@ -4,7 +4,7 @@ Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: {default: Appliance and access}
-        Parameters: [FortiAIOpsAmi, KeyPairName, ManagementCIDR, NamePrefix, InstanceType]
+        Parameters: [FortiAIOpsAmi, ManagementCIDR, NamePrefix, InstanceType]
       - Label: {default: IPv4 network}
         Parameters: [VpcCIDR, SubnetCIDR, PrivateIP]
 
@@ -14,9 +14,6 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^ami-([0-9a-f]{8}|[0-9a-f]{17})$'
     Description: Leave empty for the latest regional FortiAIOps BYOL Marketplace image. The launcher pins the ID shown at confirmation.
-  KeyPairName:
-    Type: AWS::EC2::KeyPair::KeyName
-    Description: Existing EC2 key pair in the stack region.
   ManagementCIDR:
     Type: String
     Description: Trusted public IPv4 CIDR for SSH and HTTPS. Use /32 for one address.
@@ -359,13 +356,23 @@ Resources:
       Tags:
         - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_NIC'}
         - {Key: Owner, Value: !Ref NamePrefix}
+  ApplianceKey:
+    Type: AWS::EC2::KeyPair
+    Properties:
+      KeyName: !Sub '${NamePrefix}_FortiAIOps_Key'
+      KeyType: rsa
+      KeyFormat: pem
+      Tags:
+        - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_Key'}
+        - {Key: Owner, Value: !Ref NamePrefix}
+
   Appliance:
     Type: AWS::EC2::Instance
     DependsOn: [VpcDefaults, InternetRoute, SubnetRouteTable]
     Properties:
       ImageId: !GetAtt MetadataLookup.ImageId
       InstanceType: !Ref InstanceType
-      KeyName: !Ref KeyPairName
+      KeyName: !Ref ApplianceKey
       NetworkInterfaces:
         - DeviceIndex: '0'
           NetworkInterfaceId: !Ref ManagementInterface
@@ -411,5 +418,11 @@ Outputs:
     Value: !GetAtt ManagementInterface.PrimaryPrivateIpAddress
   Username:
     Value: admin
+  KeyPairName:
+    Description: EC2 key pair owned by this stack
+    Value: !Ref ApplianceKey
+  KeyParameter:
+    Description: Parameter Store path for the SSH private key
+    Value: !Sub '/ec2/keypair/${ApplianceKey.KeyPairId}'
   InitialLogin:
-    Value: For FortiAIOps 3.x, use the physical ID of Appliance on the stack Resources tab as the initial password. Change it on first login.
+    Value: For FortiAIOps 3.x, sign in as admin with the Physical ID of Appliance (EC2 instance ID). Change the password at first login.
