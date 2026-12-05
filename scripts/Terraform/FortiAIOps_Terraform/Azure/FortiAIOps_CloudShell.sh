@@ -40,6 +40,247 @@ if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
 fi
 
 heading() { printf '\n%s%s%s\n' "$heading_color" "$1" "$reset"; }
+# A foreground Azure command is still responsible for every operation and exit status.
+# The display reads its messages on a pipe and reads single keys from the original TTY.
+live_pid=
+live_state() {
+    [[ -z $live_pid ]] || printf '%s\n' "$1" >"$work/display-state"
+}
+end_live() {
+    [[ -n $live_pid ]] || return 0
+    case ${1:-0} in
+        0) ;;
+        129|130|143) live_state Interrupted ;;
+        *) live_state Failed ;;
+    esac
+    exec >&3 2>&4 3>&- 4>&-
+    wait "$live_pid" || :
+    live_pid=
+}
+start_live() {
+    [[ -t 0 && -t 1 && -t 2 && -n $reset ]] || return 0
+    python3 -c 'import os,sys; sys.exit(os.tcgetpgrp(0) != os.getpgrp())' || return 0
+    printf 'Checking\n' >"$work/display-state"
+    mkfifo "$work/display"
+    exec 3>&1 4>&2 5<&0
+    live_display "$1" "$2" <"$work/display" >&3 2>&4 &
+    live_pid=$!
+    exec >"$work/display" 2>&1 5<&-
+    rm -f -- "$work/display"
+}
+live_display() {
+    python3 -c '
+import json, math, os, select, signal, subprocess, sys, tempfile, termios, time
+
+operation, steps, prefix, group_id, subscription, seconds, state_file = sys.argv[1:]
+create = operation == "Create"
+budget, steps = int(seconds), int(steps)
+target = group_id.rsplit("/", 1)[1]
+groups = {
+    "Network": [("Microsoft.Network/virtualNetworks", "VNET"), ("Microsoft.Network/networkSecurityGroups", "NSG"),
+                ("Microsoft.Network/networkInterfaces", "NIC")],
+    "Appliance": [("Microsoft.Compute/virtualMachines", "VM"), ("Microsoft.Compute/disks", "OS_Disk"),
+                  ("Microsoft.Compute/disks", "Data_Disk")],
+    "Public IP": [("Microsoft.Network/publicIPAddresses", "PIP")],
+}
+expected = {label: {f"{group_id}/providers/{kind}/{prefix}_{suffix}".casefold() for kind, suffix in members}
+            for label, members in groups.items()}
+started = time.monotonic()
+submitted = None
+state, completed = "Checking", 0
+expanded = False
+last_frame = None
+pending = None
+next_poll = 0
+inventory = dict.fromkeys([*groups, "Resource group"], "Checking")
+messages = bytearray()
+unicode = "utf" in (sys.stdout.encoding or "").lower()
+rich = "256color" in os.getenv("TERM", "") or os.getenv("COLORTERM") in ("truecolor", "24bit")
+shades = ("38;5;37", "38;5;43", "38;5;79", "38;5;116", "38;5;159") if rich else ("36",)
+
+def clock(t):
+    t = int(t)
+    return f"{t//60}:{t%60:02d}"
+
+def poll_start(kind):
+    global pending, deadline, query, next_poll
+    query = kind
+    args = (["group", "exists", "--name", target] if kind == "group" else
+            ["resource", "list", "--resource-group", target, "--query", "[].id"])
+    output.seek(0)
+    output.truncate()
+    try:
+        pending = subprocess.Popen(["az", *args, "--subscription", subscription, "--only-show-errors", "-o", "json"],
+                                   stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL)
+    except OSError:
+        inventory.update(dict.fromkeys(inventory, "Unavailable"))
+        next_poll = time.monotonic() + 5
+        return
+    deadline = time.monotonic() + 8
+
+def poll_stop():
+    global pending
+    if pending is not None:
+        if pending.poll() is None:
+            pending.kill()
+        pending.wait()
+        pending = None
+
+def poll_inventory(now):
+    global pending, next_poll
+    if pending is None:
+        if now >= next_poll:
+            poll_start("group")
+        return
+    if pending.poll() is None and now < deadline:
+        return
+    if pending.poll() is None:
+        pending.kill()
+    ok = pending.wait() == 0
+    pending = None
+    next_poll = now + 5
+    try:
+        output.seek(0)
+        data = json.load(output) if ok else None
+        if query == "group" and type(data) is bool:
+            inventory["Resource group"] = "Present" if data else "Absent"
+            if data:
+                poll_start("resources")
+                return
+            ids = set()
+        elif query == "resources" and isinstance(data, list) and all(isinstance(i, str) for i in data):
+            ids = {i.casefold() for i in data}
+        else:
+            raise ValueError()
+        for label, names in expected.items():
+            inventory[label] = f"{len(ids & names)}/{len(names)} present"
+    except (ValueError, UnicodeError):
+        for label in inventory:
+            if query == "group" or label != "Resource group":
+                inventory[label] = "Unavailable"
+
+def read_state():
+    global state, completed, submitted
+    with open(state_file, encoding="ascii") as stream:
+        status = stream.read().strip()
+    if not status or state == status:
+        return
+    if create and submitted is None:
+        submitted = time.monotonic()
+    if status == "Deleting":
+        completed = 1
+    elif status == "Cleaning up":
+        completed = max(0, steps - 1)
+    elif status == "Succeeded":
+        completed = steps
+    state = status
+
+def rows(now, finished=False):
+    columns, height = os.get_terminal_size(1)
+    width = max(1, columns - 1)
+    elapsed = clock(now - started)
+    owner = prefix.split("_")[0]
+    label = operation + "  "
+    visible = prefix[:max(0, width - len(label))]
+    if visible.startswith(owner):
+        accent = "1;38;5;117" if rich else "1;36"
+        visible = f"\033[{accent}m{owner}\033[0m" + visible[len(owner):]
+    label = label[:width] + visible
+    error = state in ("Failed", "Canceled", "Unconfirmed", "Create failed", "Interrupted")
+    if create:
+        age = max(0, now - submitted) if submitted is not None else 0
+        pct = 100 if state == "Succeeded" else min(99, int(100 * age / budget))
+    else:
+        pct = 100 * completed // steps
+    status = state if error else f"{pct}%  {state}"
+    timer = f"{elapsed} elapsed"
+    if not create:
+        timer += f"  {completed}/{steps} steps"
+    if create and not error and state != "Succeeded":
+        remaining = max(0, math.ceil(budget - age))
+        if remaining:
+            timer += f"  {clock(remaining)} est. left"
+    bar_width = min(32, width - len(status) - 2)
+    bar = ""
+    if bar_width >= 3:
+        filled = 0 if error else bar_width * pct // 100
+        for i, shade in enumerate(shades):
+            count = round((i+1)*filled/len(shades)) - round(i*filled/len(shades))
+            if count:
+                bar += f"\033[{shade}m" + ("━" if unicode else "=")*count
+        bar += ("\033[31m" if error else "\033[2m") + ("─" if unicode else ".")*(bar_width-filled) + "\033[0m  "
+    lines = [label, bar + status[:width], timer[:width]]
+    if finished:
+        return lines
+    if expanded:
+        for label, info in inventory.items():
+            if width < 27:
+                label = "Group" if label == "Resource group" else label
+                lines.append(f"{label:<10}{info}"[:width])
+            else:
+                lines.append(f"{label:<15}{info}"[:width])
+    hint = "D  Status strip" if expanded else "D  Resource board"
+    return lines[:max(0, height-2)] + [hint[:width]]
+
+def paint(now):
+    global last_frame
+    lines = rows(now)
+    if lines == last_frame:
+        return
+    last_frame = lines
+    # Home and erase the old rows on every repaint, including after a resize.
+    sys.stdout.write("\033[H" + "\033[K\n".join(lines) + "\033[K\033[J")
+    sys.stdout.flush()
+
+def close_display(*_):
+    raise KeyboardInterrupt
+
+fd = 5
+saved = termios.tcgetattr(fd)
+raw = termios.tcgetattr(fd)
+raw[3] &= ~(termios.ICANON | termios.ECHO)
+raw[6][termios.VMIN], raw[6][termios.VTIME] = 1, 0
+signal.signal(signal.SIGINT, signal.SIG_IGN)  # The foreground launcher owns cancellation.
+for sig in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(sig, close_display)
+with tempfile.TemporaryFile() as output:
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, raw)
+        sys.stdout.write("\033[?1049h\033[?25l")
+        while True:
+            read_state()
+            now = time.monotonic()
+            if expanded:
+                poll_inventory(now)
+            paint(now)
+            ready, _, _ = select.select([0, fd], [], [], 0.25)
+            if 0 in ready:
+                chunk = os.read(0, 65536)
+                if not chunk:
+                    read_state()
+                    break
+                messages.extend(chunk)
+            if fd in ready:
+                keys = os.read(fd, 256)
+                for key in keys:
+                    if key in (68, 100):
+                        expanded = not expanded
+                        if not expanded:
+                            poll_stop()
+                        next_poll = 0
+    except KeyboardInterrupt:
+        pass
+    finally:
+        poll_stop()
+        termios.tcsetattr(fd, termios.TCSANOW, saved)
+        sys.stdout.write("\033[?25h\033[?1049l")
+        sys.stdout.flush()
+    if state in ("Succeeded", "Failed", "Canceled", "Create failed", "Unconfirmed", "Interrupted"):
+        print("\n".join(rows(time.monotonic(), finished=True)), flush=True)
+    sys.stdout.buffer.write(messages)
+' "$1" "$2" "$prefix" "$gid" "$subscription" "$deployment_estimate_seconds" "$work/display-state"
+}
+
 activity_pid=
 end_activity() {
     [[ -n $activity_pid ]] || return 0
@@ -50,6 +291,7 @@ end_activity() {
 }
 activity() {
     end_activity
+    [[ -z $live_pid ]] || return 0
     printf '  %s ...\n' "$1" >&2
     # Only the display runs in the background. All Azure operations stay in the foreground.
     python3 -c '
@@ -435,7 +677,7 @@ import subprocess
 import sys
 import time
 
-mode, seconds, subscription, stack, spellings = sys.argv[1:]
+mode, seconds, subscription, stack, spellings, live = sys.argv[1:]
 budget = int(seconds)
 states = {s.casefold(): s for s in json.loads(spellings)}
 terminal_states = {"Succeeded", "Failed", "Canceled"}
@@ -457,6 +699,10 @@ def tint(value, code):
 
 def draw(state, elapsed, final=False):
     global previous_width
+    if live:
+        with open(live, "w", encoding="ascii") as status:
+            status.write(state)
+        return
     remaining = max(0, math.ceil(budget - elapsed))
     startup = mode == "startup"
     terminal_error = final and not startup and state != "Succeeded"
@@ -564,7 +810,7 @@ try:
 except KeyboardInterrupt:
     print()
     sys.exit(130)
-' "$1" "$2" "$subscription" "$name" "$stack_states"
+' "$1" "$2" "$subscription" "$name" "$stack_states" "${live_pid:+$work/display-state}"
 }
 
 show_startup_estimate() {
@@ -702,16 +948,18 @@ create_lab() {
             *) note 'Choose 1, 2, 3, or 4.' ;;
         esac
     done
+    start_live Create 1
     activity 'Rechecking the deployment scope'
     secure_parameters
     create_scope
     end_activity
-    printf 'Creating %s ...\n' "$(lab_name "$name")"
+    if [[ -z $live_pid ]]; then printf 'Creating %s ...\n' "$(lab_name "$name")"; fi
     : >"$work/create-codes"
     local result=0
-    note 'Deployment estimate: 3 minutes. Azure confirms completion.'
+    if [[ -z $live_pid ]]; then note 'Deployment estimate: 3 minutes. Azure confirms completion.'; fi
     submit_stack | progress stack "$deployment_estimate_seconds" || result=$?
     rm -f -- "$work/params.json"
+    end_live
     if [[ $result == 2 ]]; then
         fail "Azure has not confirmed the final state of $name. Run Verify before trying Create again."
     elif [[ $result != 0 ]]; then
@@ -945,7 +1193,13 @@ review_detached_group() {
     field 'Resource group' "$(lab_name "$group")"
     field 'Subscription / region' "$subscription_name ($subscription) / $region"
     note 'Keep other deployments out of this group until Destroy finishes.'
-    if confirm_delete; then cleanup_group; fi
+    if confirm_delete; then
+        start_live Destroy 1
+        live_state 'Cleaning up'
+        cleanup_group
+        live_state Succeeded
+        end_live
+    fi
 }
 confirm_delete() {
     local choice
@@ -983,19 +1237,26 @@ destroy_lab() {
         note 'The stack does not manage the resource group. It will be kept if present.'
     fi
     confirm_delete || return 0
+    local steps=2
+    if [[ $group_managed == true ]]; then steps=3; fi
+    start_live Destroy "$steps"
     activity 'Rechecking stack ownership and attached resources'
     after=$(snapshot)
     [[ $after == "$before" ]] || fail 'The stack changed during review. Run Destroy again.'
     group_exists
     if [[ $group_present == true ]]; then group_owned "$instance"; check_children "$after"; fi
+    live_state Deleting
     activity 'Deleting the stack and its managed resources'
     azlab stack sub delete --id "$stack_id" --action-on-unmanage deleteResources --yes -o none ||
         fail 'Azure did not confirm stack deletion. Check the stack before retrying Destroy.'
     end_activity
     success 'Stack deleted.'
     if [[ $group_managed == true ]]; then
+        live_state 'Cleaning up'
         cleanup_group
     fi
+    live_state Succeeded
+    end_live
 }
 
 while [[ ${1:-} == --* ]]; do
@@ -1014,7 +1275,7 @@ if [[ $action == destroy-review || $action == verify-review ]]; then
 fi
 case $action in menu|create|verify|verify-review|destroy|destroy-review) ;; *) fail 'Choose create, verify or destroy.' ;; esac
 work=$(mktemp -d)
-trap 'end_activity; rm -rf -- "$work"' EXIT
+trap 'result=$?; end_activity; end_live "$result"; rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 while true; do

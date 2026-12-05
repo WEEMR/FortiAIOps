@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-05.4
+release_version=2026-12-05.6
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=779b5289abc5ffda6ff49f8009fe11c1fd8be3ad951fd485f3137a802d9e9ef6
 reviewed_templates=(
@@ -536,15 +536,21 @@ show_boot_estimate() {
 
 monitor_progress() {
     python3 -c '
+import asyncio
+from contextlib import contextmanager
 import json
 import math
 import os
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import termios
 import time
+import tty
 
 interactive = sys.stdout.isatty()
 term = os.environ.get("TERM", "dumb")
@@ -606,15 +612,145 @@ def boot(duration):
     finally:
         print()
 
-def sample(command, field):
+async def sample(command, field):
+    proc = await asyncio.create_subprocess_exec(*command, stdin=subprocess.DEVNULL,
+                                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        response = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=6, check=True)
-        rows = json.loads(response.stdout)[field]
+        output, _ = await asyncio.wait_for(proc.communicate(), timeout=6)
+        if proc.returncode:
+            return None
+        rows = json.loads(output)[field]
         return rows if isinstance(rows, list) and all(isinstance(row, dict) for row in rows) else None
-    except (subprocess.SubprocessError, KeyError, TypeError, ValueError):
+    except (asyncio.TimeoutError, KeyError, TypeError, ValueError):
         return None
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.communicate()
 
-def stack(action, region, stack_id, inventory, token):
+
+class StackDisplay:
+    def __init__(self, expected, creating):
+        labels = {
+            "Network": "VPC Gateway AttachGateway VpcDefaults Subnet InternetRoute SubnetRouteTable ApplianceGroup ManagementInterface",
+            "Appliance": "ApplianceKey Appliance DiskNames",
+            "Public IP": "ElasticAddress AssociateAddress",
+            "Helpers": "HelperRole Helper HelperWrites MetadataLookup",
+        }
+        self.groups = {label: expected.intersection(names.split()) for label, names in labels.items()}
+        self.groups["Other"] = expected.difference(*self.groups.values())
+        self.total = len(expected)
+        self.done_status = "CREATE_COMPLETE" if creating else "DELETE_COMPLETE"
+        self.active_status = "CREATE_IN_PROGRESS" if creating else "DELETE_IN_PROGRESS"
+        self.states = {}
+        self.done = set()
+        self.available = False
+        self.board = False
+        self.toggle = False
+        self.start = time.monotonic()
+        self.height = 0
+        self.last = None
+        self.cursor = interactive and term != "dumb"
+
+    def observe(self, resource, status):
+        self.states[resource] = status
+        if status == self.done_status:
+            self.done.add(resource)
+
+    def board_lines(self):
+        if not self.total:
+            return ["Resource inventory unavailable"]
+        lines = ["Group       Done   Activity"]
+        for label, members in self.groups.items():
+            if not members:
+                continue
+            completed = len(self.done & members)
+            counts = f"{completed}/{len(members)}" if self.available else "-"
+            active = sorted(r for r in members - self.done if self.states.get(r) == self.active_status)
+            failed = sorted(r for r in members if self.states.get(r, "").endswith("_FAILED"))
+            if not self.available:
+                activity = "Unavailable"
+            elif failed:
+                activity = "Failed: " + failed[0]
+            elif active:
+                activity = active[0] + (f" +{len(active) - 1}" if len(active) > 1 else "")
+            elif completed == len(members):
+                activity = "Done"
+            else:
+                activity = "Waiting"
+            lines.append(f"{label:<11} {counts:<6} {activity}")
+        return lines
+
+    def render(self, result=None):
+        elapsed = time.monotonic() - self.start
+        duration = clock(int(elapsed)) + " elapsed"
+        if result == 0:
+            value = "100%  Stack complete" if self.done_status == "CREATE_COMPLETE" else "100%  Stack deleted"
+            fraction = 1
+        elif result is not None:
+            value, fraction = "Stack wait stopped", None
+        elif not self.available or not self.total:
+            value, fraction = "Waiting for resource status", None
+        else:
+            count = len(self.done)
+            fraction = count / self.total
+            value = f"{count}/{self.total}  Finalizing" if count == self.total else f"{count}/{self.total} resources"
+        if not interactive:
+            if value != self.last:
+                print(f"  CloudFormation  {value}  {duration}", flush=True)
+            self.last = value
+            return
+        width = columns()
+        line = draw("CloudFormation", fraction, value, duration, value + "  " + duration, elapsed, width)
+        if not self.cursor:
+            print("\r" + line.ljust(width), end="", flush=True)
+            return
+        lines = [line]
+        if self.toggle and result is None:
+            lines.append(("D  Status strip" if self.board else "D  Resource board")[:width])
+            if self.board:
+                lines.extend(row[:width] for row in self.board_lines())
+        lines = lines[:max(1, shutil.get_terminal_size((80, 24)).lines - 1)]
+        frame = "\r\n".join(lines)
+        if frame != self.last:
+            up = f"\033[{self.height - 1}A" if self.height > 1 else ""
+            print("\r" + up + "\033[J" + frame, end="", flush=True)
+            self.last, self.height = frame, len(lines)
+
+    async def animate(self):
+        while True:
+            self.render()
+            await asyncio.sleep(0.5)
+
+    @contextmanager
+    def keyboard(self):
+        if not (self.cursor and sys.stdin.isatty()):
+            yield
+            return
+        fd = sys.stdin.fileno()
+        previous = termios.tcgetattr(fd)
+        loop = asyncio.get_running_loop()
+
+        def on_key():
+            keys = os.read(fd, 128)
+            if not keys:
+                loop.remove_reader(fd)
+                self.toggle = False
+            elif all(key in b"Dd" for key in keys) and len(keys) % 2:
+                self.board = not self.board
+            self.render()
+
+        try:
+            tty.setcbreak(fd, termios.TCSANOW)
+            loop.add_reader(fd, on_key)
+            self.toggle = True
+            yield
+        finally:
+            loop.remove_reader(fd)
+            termios.tcsetattr(fd, termios.TCSADRAIN, previous)
+
+
+async def stack(action, region, stack_id, inventory, token):
     creating = action == "create"
     with open(inventory, encoding="utf-8") as stream:
         if creating:
@@ -627,88 +763,74 @@ def stack(action, region, stack_id, inventory, token):
     target = ["--stack-name", stack_id]
     resources_cmd = aws + ["list-stack-resources"] + target + ["--output", "json"]
     events_cmd = aws + ["describe-stack-events"] + target + ["--no-paginate", "--output", "json"]
-    waiter = subprocess.Popen(aws + ["wait", f"stack-{action}-complete"] + target, stdin=subprocess.DEVNULL)
-    done_status = "CREATE_COMPLETE" if creating else "DELETE_COMPLETE"
-    observed, seen_events = set(), set()
-    start = next_poll = time.monotonic()
-    count = None
-    previous = ""
-    previous_length = 0
-    try:
-        while True:
-            result = waiter.poll()
-            if time.monotonic() >= next_poll or result is not None:
-                events = sample(events_cmd, "StackEvents")
-                for event in reversed(events or []):
-                    resource, status = event.get("LogicalResourceId", ""), event.get("ResourceStatus", "")
-                    ident = event.get("EventId")
-                    if (event.get("StackId") != stack_id or event.get("ClientRequestToken") != token
-                            or not ident or ident in seen_events or not re.fullmatch("[A-Za-z0-9]+", resource)
-                            or not re.fullmatch("[A-Z_]+", status)):
-                        continue
-                    seen_events.add(ident)
-                    if resource in expected and status == done_status:
-                        observed.add(resource)
-                    if interactive and previous_length:
-                        print("\r" + " " * min(previous_length, columns()) + "\r", end="")
-                        previous_length = 0
-                    line = f"  {resource}  {status}"
-                    print(line[:columns()] if interactive else line, flush=True)
-                if result is None:
-                    rows = sample(resources_cmd, "StackResourceSummaries")
-                    if rows is not None:
-                        observed.update(row.get("LogicalResourceId") for row in rows
-                                        if row.get("ResourceStatus") == done_status and row.get("LogicalResourceId") in expected)
-                    count = len(observed) if expected and (rows is not None or events) else None
-                next_poll = time.monotonic() + 8
-                # Loop once after the waiter finishes to collect the final events.
-                if result is None and waiter.poll() is not None:
-                    continue
-            if result not in (0, None):
-                return 130 if result in (-2, 130) else 1
-
-            elapsed = time.monotonic() - start
-            duration = clock(int(elapsed)) + " elapsed"
-            if result == 0:
-                fraction, value = 1, ("100%  Stack complete" if creating else "100%  Stack deleted")
-            elif count is None:
-                fraction, value = None, "Waiting for resource status"
-            elif count == len(expected):
-                fraction, value = 1, f"{count}/{len(expected)}  Finalizing"
-            else:
-                fraction, value = count / len(expected), f"{count}/{len(expected)} resources"
-
+    view = StackDisplay(expected, creating)
+    seen = set()
+    with tempfile.TemporaryFile(mode="w+", errors="replace") as errors:
+        waiter = await asyncio.create_subprocess_exec(*aws, "wait", f"stack-{action}-complete", *target,
+                                                     stdin=subprocess.DEVNULL, stderr=errors)
+        finished = asyncio.create_task(waiter.wait())
+        animation = None
+        try:
+            with view.keyboard():
+                if interactive:
+                    animation = asyncio.create_task(view.animate())
+                while True:
+                    result = waiter.returncode
+                    events = await sample(events_cmd, "StackEvents")
+                    matching = False
+                    for event in reversed(events or []):
+                        resource, status = event.get("LogicalResourceId", ""), event.get("ResourceStatus", "")
+                        ident = event.get("EventId")
+                        if (event.get("StackId") != stack_id or event.get("ClientRequestToken") != token
+                                or not ident or not re.fullmatch("[A-Za-z0-9]+", resource)
+                                or not re.fullmatch("[A-Z_]+", status)):
+                            continue
+                        matching = matching or resource in expected
+                        if ident in seen:
+                            continue
+                        seen.add(ident)
+                        if resource in expected:
+                            view.observe(resource, status)
+                        if not interactive:
+                            print(f"  {resource}  {status}", flush=True)
+                    if result is not None:
+                        view.render(result)
+                        break
+                    rows = await sample(resources_cmd, "StackResourceSummaries")
+                    for row in rows or []:
+                        resource, status = row.get("LogicalResourceId"), row.get("ResourceStatus")
+                        if resource in expected and isinstance(status, str) and status.startswith(action.upper() + "_"):
+                            view.observe(resource, status)
+                    view.available = rows is not None or matching
+                    view.render()
+                    await asyncio.wait([finished], timeout=8)
+        finally:
+            if animation:
+                animation.cancel()
+                await asyncio.gather(animation, return_exceptions=True)
+            if waiter.returncode is None:
+                waiter.terminate()
+                try:
+                    await asyncio.wait_for(asyncio.shield(finished), timeout=2)
+                except asyncio.TimeoutError:
+                    waiter.kill()
+            await finished
             if interactive:
-                width = columns()
-                line = draw("CloudFormation", fraction, value, duration, value + "  " + duration, elapsed, width)
-                length = len(re.sub(r"\x1b\[[0-9;]*m", "", line))
-                print("\r" + line + " " * max(0, min(previous_length, width) - length), end="", flush=True)
-                previous_length = length
-            elif value != previous:
-                print(f"  CloudFormation  {value}  {duration}", flush=True)
-            previous = value
-            if result == 0:
-                return 0
-            try:
-                waiter.wait(timeout=0.5)
-            except subprocess.TimeoutExpired:
-                pass
-    finally:
-        if waiter.poll() is None:
-            waiter.terminate()
-            try:
-                waiter.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                waiter.kill()
-                waiter.wait()
-        if interactive:
-            print()
+                print()
+            errors.seek(0)
+            sys.stderr.write(errors.read())
+    return 130 if result in (-2, 130) else int(result != 0)
 
 try:
     if sys.argv[1] == "boot":
         boot(int(sys.argv[2]))
     else:
-        sys.exit(stack(*sys.argv[1:]))
+        def stop_monitor(signum, _frame):
+            raise SystemExit(128 + signum)
+
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, stop_monitor)
+        sys.exit(asyncio.run(stack(*sys.argv[1:])))
 except KeyboardInterrupt:
     sys.exit(130)
 ' "$@"
