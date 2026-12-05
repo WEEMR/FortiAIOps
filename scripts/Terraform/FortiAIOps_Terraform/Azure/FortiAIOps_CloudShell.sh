@@ -7,7 +7,7 @@ set -euo pipefail
 umask 077
 export AZURE_CORE_COLLECT_TELEMETRY=no AZURE_LOGGING_ENABLE_LOG_FILE=no
 export AZURE_CORE_ONLY_SHOW_ERRORS=yes
-release_version=2026-12-05.2
+release_version=2026-12-05.3
 template_sha=bb0ae5edc32e776d7c8308cc570faea2a8a2e3eb5652e73798847ee3c7ce9617
 image=fortinet:fortinet-fortiaiops:fortinet_fortiaiops-vm
 family=FortiAIOps-Bicep-v1
@@ -38,6 +38,33 @@ if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then
 fi
 
 heading() { printf '\n%s%s%s\n' "$heading_color" "$1" "$reset"; }
+activity_pid=
+end_activity() {
+    [[ -n $activity_pid ]] || return 0
+    kill "$activity_pid" 2>/dev/null || :
+    wait "$activity_pid" 2>/dev/null || :
+    activity_pid=
+    if [[ -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR+x} ]]; then printf '\r\033[K' >&2; fi
+}
+activity() {
+    end_activity
+    printf '  %s ...\n' "$1" >&2
+    # Only the display runs in the background. All Azure operations stay in the foreground.
+    python3 -c '
+import os, sys, time
+terminal = sys.stderr.isatty() and os.getenv("TERM", "dumb") != "dumb" and "NO_COLOR" not in os.environ
+start = time.monotonic()
+while True:
+    time.sleep(1 if terminal else 15)
+    seconds = int(time.monotonic() - start)
+    elapsed = f"{seconds // 60}:{seconds % 60:02d} elapsed"
+    if terminal:
+        print("\r  " + elapsed, end="", file=sys.stderr, flush=True)
+    else:
+        print(f"  {sys.argv[1]} ... {elapsed}", file=sys.stderr, flush=True)
+' "$1" </dev/null >/dev/null &
+    activity_pid=$!
+}
 field_width=22
 field()   { printf '  %-*s %s%s%s\n' "$field_width" "$1" "${3:-}" "$2" "${3:+$reset}"; }
 note()    { printf '  %s%s%s\n' "$quiet_color" "$1" "$reset"; }
@@ -197,14 +224,34 @@ prompt_identity() {
     username=$(prompt 'Username' "${username:-$guide_username}" "$prompt_color" "$value_color")
 }
 read_vm_password() {
-    local entered
+    local entered label="  ${prompt_color}VM password${reset}" keep=no status
     export -n entered
-    printf '  %sVM password%s' "$prompt_color" "$reset" >&2
-    if [[ -n $az_lab_password ]]; then printf ' [Enter to keep]' >&2; fi
-    printf ': ' >&2
-    IFS= read -r entered || fail 'Create cancelled.'
-    if [[ -n $entered ]]; then az_lab_password=$entered; fi
-    [[ -n $az_lab_password ]] || fail 'Enter an Azure VM provisioning password.'
+    if [[ -n $az_lab_password ]]; then label+=' [Enter to keep]'; keep=yes; fi
+    # Read one line without buffering later menu answers. The value returns only through a pipe.
+    entered=$(python3 -c '
+import sys
+
+try:
+    with open(0, "rb", buffering=0, closefd=False) as source:
+        while True:
+            print(sys.argv[1] + ": ", end="", file=sys.stderr, flush=True)
+            line = source.readline()
+            if not line.endswith(b"\n"):
+                sys.exit(1)
+            value = line[:-1]
+            if value or sys.argv[2] == "yes":
+                sys.stdout.buffer.write(value)
+                break
+            print("  Enter an Azure VM provisioning password, or press Ctrl+C to cancel.", file=sys.stderr)
+except KeyboardInterrupt:
+    print("\nCreate cancelled.", file=sys.stderr)
+    sys.exit(130)
+' "$label" "$keep") || {
+        status=$?
+        if [[ $status == 130 ]]; then exit 130; fi
+        fail 'Create cancelled.'
+    }
+    az_lab_password=${entered:-$az_lab_password}
 }
 choose_create_settings() {
     local choice
@@ -242,7 +289,9 @@ lookup_target() {
     fi
     [[ $region =~ ^[a-z][a-z0-9]{1,31}$ ]] || fail 'Enter the Azure region identifier, for example eastus.'
     [[ $username =~ ^[A-Za-z][A-Za-z0-9]{0,23}$ ]] || fail 'Use 1–24 letters or digits, starting with a letter.'
+    if [[ $selected == create || $selected == destroy* ]]; then activity 'Reading the Azure subscription'; fi
     account=$(az account show --only-show-errors -o json)
+    end_activity
     subscription=$(jq -er 'select(.state=="Enabled" and .environmentName=="AzureCloud") | .id' <<<"$account")
     [[ $subscription =~ $uuid_re ]] || fail 'Select an enabled Azure public-cloud subscription.'
     subscription_name=$(jq -er '.name' <<<"$account")
@@ -344,8 +393,10 @@ create_error_codes() {
 report_create_failure() {
     local name=$1 codes=$2 stack_resource=$sid_base/$1
     if [[ -z $codes ]]; then
+        activity 'Reading the Azure failure details'
         codes=$(azlab monitor activity-log list --resource-id "$stack_resource" --status Failed --offset 2h \
             --max-events 10 --query '[].properties.statusMessage' -o tsv 2>/dev/null | create_error_codes) || codes=
+        end_activity
     fi
     printf 'Create did not complete. Stack: %s\n' "$name" >&2
     if [[ -n $codes ]]; then printf 'Azure error: %s\n' "$codes" >&2; fi
@@ -565,9 +616,12 @@ create_lab() {
         administrator|admin|user|user1|test|user2|test1|user3|admin1|a|actuser|adm|admin2|aspnet|backup|console|david|guest|john|owner|root|server|sql|support|sys|test2|test3|user4|user5|video)
             fail 'Azure reserves that VM provisioning username. Choose another lab username.' ;;
     esac
+    activity 'Checking the ARM template and Marketplace prerequisites'
     get_template
     prerequisites
+    activity 'Checking the resource group and existing stacks'
     create_scope
+    end_activity
     instance=$(python3 -c 'import uuid; print(uuid.uuid4())')
     name=$prefix-$instance
     while true; do
@@ -581,8 +635,10 @@ create_lab() {
             *) note 'Choose 1, 2, 3, or 4.' ;;
         esac
     done
+    activity 'Rechecking the deployment scope'
     secure_parameters
     create_scope
+    end_activity
     printf 'Creating %s ...\n' "$(lab_name "$name")"
     : >"$work/create-codes"
     local result=0
@@ -599,7 +655,9 @@ create_lab() {
 }
 get_stack() {
     local matches count choice selected_stack stack_region entered=$username
+    if [[ $selected == destroy* ]]; then activity 'Finding the deployment stack'; fi
     matches=$(stacks "$prefix" "${username}_Bicep_FortiAIOps") || fail 'Cannot read the stack inventory in this subscription.'
+    end_activity
     jq -e 'map(.name | ascii_downcase) | length == (unique | length)' <<<"$matches" >/dev/null || fail 'Ambiguous stack inventory. Inspect Deployment stacks in this subscription.'
     count=$(jq length <<<"$matches")
     if (( count == 0 )); then
@@ -740,8 +798,10 @@ group_contents() {
 }
 cleanup_group() {
     local remaining deployments active
+    activity 'Checking resource group ownership and contents'
     group_exists
     if [[ $group_present == false ]]; then
+        end_activity
         success "Resource group $(lab_name "$group") is absent."
         return
     fi
@@ -760,6 +820,7 @@ cleanup_group() {
     group_owned "$instance"
     remaining=$(group_contents) || fail 'Unable to verify the resource inventory. The resource group was kept.'
     if [[ $(jq length <<<"$remaining") != 0 ]]; then
+        end_activity
         printf 'Resource group %s was kept. Remaining resources:\n' "$(lab_name "$group")"
         jq -r '.[] | "    "+.' <<<"$remaining"
         if jq -e --arg p "$prefix" 'any(.[]; split("/") | last | ascii_downcase | startswith(($p|ascii_downcase)+"_"))' <<<"$remaining" >/dev/null; then
@@ -769,15 +830,19 @@ cleanup_group() {
     fi
     # Azure has no conditional delete-if-empty API. The operator must reserve
     # this dedicated group for the duration of Destroy, including this last call.
+    activity 'Deleting the empty resource group'
     azlab group delete --name "$group" --yes -o none || fail 'Azure could not delete the empty resource group. Check its locks and Activity Log.'
+    activity 'Confirming resource group deletion'
     group_exists
     [[ $group_present == false ]] || fail 'Azure still reports the resource group. Check its deletion status.'
+    end_activity
     success "Resource group $(lab_name "$group") deleted."
 }
 review_detached_group() {
     # A prior Destroy can finish its stack operation and then lose permission
     # or connectivity before group cleanup. Recover only a tagged, empty lab.
     local candidates target name owner location contents choice
+    activity 'Looking for an owned resource group'
     candidates=$(azlab group list --query '[].{name:name,location:location,tags:{Owner:tags.Owner,ManagedBy:tags.ManagedBy,LabInstance:tags.LabInstance,environment:tags.environment}}' -o json |
         jq -ec --arg user "$username" --arg family "$family" '
           def fold: ascii_downcase;
@@ -785,6 +850,7 @@ review_detached_group() {
               and (.tags.Owner|fold)==($user|fold) and
               (.name == .tags.Owner+"_FortiAIOps_RG" or .name == .tags.Owner+"_Bicep_FortiAIOps_RG")
               and .tags.environment==(.name|rtrimstr("_RG"))+"_LAB")]') || fail 'Cannot inspect the lab resource groups.'
+    end_activity
     case $(jq length <<<"$candidates") in
         0) fail 'No deployment stack or owned resource group found for this username.' ;;
         1) target=$(jq -c '.[0]' <<<"$candidates") ;;
@@ -801,9 +867,11 @@ review_detached_group() {
     username=$owner
     region=$location
     use_prefix "${name%_RG}"
+    activity 'Checking resource group ownership and contents'
     group_owned "$instance"
     contents=$(group_contents) || fail 'Cannot inspect the resource group.'
     [[ $(jq length <<<"$contents") == 0 ]] || fail 'The stack is absent and the group contains resources. The group was kept.'
+    end_activity
     heading 'Empty lab resource group to delete'
     field 'Resource group' "$(lab_name "$group")"
     field 'Subscription / region' "$subscription_name ($subscription) / $region"
@@ -822,10 +890,12 @@ destroy_lab() {
     local before after group_managed resource_id
     get_stack
     if [[ -z $stack ]]; then review_detached_group; return; fi
+    activity 'Checking stack ownership and attached resources'
     before=$(snapshot)
     case $(jq -r '.status' <<<"$before") in Succeeded|Failed|Canceled) ;; *) fail 'Wait for the current stack operation.' ;; esac
     group_exists
     if [[ $group_present == true ]]; then group_owned "$instance"; check_children "$before"; fi
+    end_activity
     heading 'Azure lab to delete'
     field 'Stack' "$(lab_name "$stack")"
     field 'Resource group' "$(lab_name "$group")"
@@ -844,11 +914,15 @@ destroy_lab() {
         note 'The stack does not manage the resource group. It will be kept if present.'
     fi
     confirm_delete || return 0
+    activity 'Rechecking stack ownership and attached resources'
     after=$(snapshot)
     [[ $after == "$before" ]] || fail 'The stack changed during review. Run Destroy again.'
     group_exists
     if [[ $group_present == true ]]; then group_owned "$instance"; check_children "$after"; fi
-    azlab stack sub delete --id "$stack_id" --action-on-unmanage deleteResources --yes -o none
+    activity 'Deleting the stack and its managed resources'
+    azlab stack sub delete --id "$stack_id" --action-on-unmanage deleteResources --yes -o none ||
+        fail 'Azure did not confirm stack deletion. Check the stack before retrying Destroy.'
+    end_activity
     success 'Stack deleted.'
     if [[ $group_managed == true ]]; then
         cleanup_group
@@ -871,7 +945,7 @@ if [[ $action == destroy-review || $action == verify-review ]]; then
 fi
 case $action in menu|create|verify|verify-review|destroy|destroy-review) ;; *) fail 'Choose create, verify or destroy.' ;; esac
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+trap 'end_activity; rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 while true; do
