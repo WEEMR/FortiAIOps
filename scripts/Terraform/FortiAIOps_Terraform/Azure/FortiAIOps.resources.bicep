@@ -7,6 +7,8 @@ param imageVersion string
 param vnetCidr string
 param subnetCidr string
 param privateIP string
+@allowed([100, 500])
+param dataDiskGiB int
 param location string = resourceGroup().location
 
 var prefix = '${username}_FortiAIOps'
@@ -158,7 +160,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2023-09-01' = {
           createOption: 'Empty'
           deleteOption: 'Delete'
           lun: 0
-          diskSizeGB: 100
+          diskSizeGB: dataDiskGiB
           managedDisk: { storageAccountType: 'StandardSSD_LRS' }
         }
       ]

@@ -14,6 +14,8 @@ param location string = 'eastus'
 param vnetCidr string = '10.250.17.0/24'
 param subnetCidr string = '10.250.17.0/24'
 param privateIP string = '10.250.17.10'
+@allowed([100, 500])
+param dataDiskGiB int = 100
 param labInstance string = newGuid()
 
 var prefix = '${username}_FortiAIOps'
@@ -42,6 +44,7 @@ module appliance 'FortiAIOps.resources.bicep' = {
     vnetCidr: vnetCidr
     subnetCidr: subnetCidr
     privateIP: privateIP
+    dataDiskGiB: dataDiskGiB
   }
 }
 

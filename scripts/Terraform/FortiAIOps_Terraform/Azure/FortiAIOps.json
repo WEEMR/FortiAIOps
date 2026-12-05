@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "4476691800604346520"
+      "templateHash": "15815042386532400045"
     }
   },
   "parameters": {
@@ -42,6 +42,14 @@
     "privateIP": {
       "type": "string",
       "defaultValue": "10.250.17.10"
+    },
+    "dataDiskGiB": {
+      "type": "int",
+      "defaultValue": 100,
+      "allowedValues": [
+        100,
+        500
+      ]
     },
     "labInstance": {
       "type": "string",
@@ -99,6 +107,9 @@
           },
           "privateIP": {
             "value": "[parameters('privateIP')]"
+          },
+          "dataDiskGiB": {
+            "value": "[parameters('dataDiskGiB')]"
           }
         },
         "template": {
@@ -108,7 +119,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "7077822297396373307"
+              "templateHash": "10087476936857319236"
             }
           },
           "parameters": {
@@ -135,6 +146,13 @@
             },
             "privateIP": {
               "type": "string"
+            },
+            "dataDiskGiB": {
+              "type": "int",
+              "allowedValues": [
+                100,
+                500
+              ]
             },
             "location": {
               "type": "string",
@@ -329,7 +347,7 @@
                       "createOption": "Empty",
                       "deleteOption": "Delete",
                       "lun": 0,
-                      "diskSizeGB": 100,
+                      "diskSizeGB": "[parameters('dataDiskGiB')]",
                       "managedDisk": {
                         "storageAccountType": "StandardSSD_LRS"
                       }

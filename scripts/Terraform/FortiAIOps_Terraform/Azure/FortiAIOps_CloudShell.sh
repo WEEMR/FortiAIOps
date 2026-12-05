@@ -7,8 +7,8 @@ set -euo pipefail
 umask 077
 export AZURE_CORE_COLLECT_TELEMETRY=no AZURE_LOGGING_ENABLE_LOG_FILE=no
 export AZURE_CORE_ONLY_SHOW_ERRORS=yes
-release_version=2026-12-04.13
-template_sha=6c80db6c58189b7f2747fba4463047903b4d9856c0ef2f761439d5f3595db853
+release_version=2026-12-05.2
+template_sha=bb0ae5edc32e776d7c8308cc570faea2a8a2e3eb5652e73798847ee3c7ce9617
 image=fortinet:fortinet-fortiaiops:fortinet_fortiaiops-vm
 family=FortiAIOps-Bicep-v1
 # Azure stack APIs use lower camel case. Keep one display spelling across the lifecycle.
@@ -40,7 +40,6 @@ fi
 heading() { printf '\n%s%s%s\n' "$heading_color" "$1" "$reset"; }
 field_width=22
 field()   { printf '  %-*s %s%s%s\n' "$field_width" "$1" "${3:-}" "$2" "${3:+$reset}"; }
-option()  { printf '  %s%s)%s %s\n' "$prompt_color" "$1" "$reset" "$2"; }
 note()    { printf '  %s%s%s\n' "$quiet_color" "$1" "$reset"; }
 success() { printf '\n%s%s%s\n' "$success_color" "$1" "$reset"; }
 fail()    { printf '\n%s%s%s\n' "$error_color" "$*" "$reset" >&2; exit 1; }
@@ -52,6 +51,107 @@ prompt() {
     printf ': ' >&2
     IFS= read -r value || return 1
     printf '%s' "${value:-$default}"
+}
+
+# Fixed choices accept the same number on a pipe, a basic terminal or an interactive TTY.
+choose() {
+    local label=$1 default=$2
+    shift 2
+    if [[ ! -t 0 || ! -t 2 || ${TERM:-dumb} == dumb || -n ${NO_COLOR+x} ]]; then
+        printf '  %s\n' "$@" >&2
+        prompt "$label" "$default"
+        return
+    fi
+    python3 -c '
+import os, select, signal, sys, termios, textwrap
+
+label, default, color, reset, *items = sys.argv[1:]
+ids = [item.split(")", 1)[0] for item in items]
+selected = ids.index(default)
+typed = ""
+fd = sys.stdin.fileno()
+out = sys.stderr
+previous_height = 0
+
+def draw():
+    global previous_height
+    width = max(1, (os.get_terminal_size(out.fileno()).columns or 80) - 1)
+    lines, row = [], ""
+    for i, item in enumerate(items):
+        segment = "  " + item + (" <--" if i == selected else "    ")
+        if row and len(row + segment.rstrip()) > width:
+            lines.append(row.rstrip())
+            row = ""
+        row += segment
+    lines.append(row.rstrip())
+    hint = f"  {label} [{ids[selected]}]:" if selected is not None else f"  {label}: choose a number"
+    if len(hint) > width:
+        hint = hint.lstrip()
+    lines.extend(["", hint])
+    lines = [part for line in lines for part in (textwrap.wrap(line, width, replace_whitespace=False,
+                                                              drop_whitespace=False) or [""])]
+    if previous_height:
+        out.write(f"\r\033[{previous_height-1}A\033[J")
+    previous_height = len(lines)
+    display = "\n".join(lines)
+    if selected is not None and color:
+        marker = items[selected] + " <--"
+        display = display.replace(marker, color + marker + reset, 1)
+    out.write(display)
+    out.flush()
+
+def interrupt(*_):
+    raise KeyboardInterrupt
+
+saved = termios.tcgetattr(fd)
+mode = saved.copy()
+mode[3] &= ~(termios.ICANON | termios.ECHO)
+mode[6] = saved[6][:]
+mode[6][termios.VMIN], mode[6][termios.VTIME] = 1, 0
+for sig in (signal.SIGHUP, signal.SIGTERM):
+    signal.signal(sig, interrupt)
+try:
+    termios.tcsetattr(fd, termios.TCSANOW, mode)
+    out.write("\n  Arrow keys or number, then Enter.\n")
+    draw()
+    while True:
+        key = os.read(fd, 1)
+        if key in (b"", b"\x04"):
+            sys.exit(2)
+        if key in (b"\n", b"\r"):
+            if selected is not None:
+                print(ids[selected])
+                break
+            typed = ""
+        elif key == b"\x1b":
+            seq = b""
+            while len(seq) < 2 and select.select([fd], [], [], 0.15)[0]:
+                byte = os.read(fd, 1)
+                if not byte:
+                    break
+                seq += byte
+            if seq[:1] not in (b"[", b"O") or seq[1:] not in (b"A", b"B", b"C", b"D"):
+                sys.exit(2)
+            step = -1 if seq[1:] in (b"A", b"D") else 1
+            selected = ((selected if selected is not None else ids.index(default)) + step) % len(items)
+            typed = ""
+        elif key.isdigit():
+            typed += key.decode()
+            selected = ids.index(typed) if typed in ids else None
+        elif key in (b"\x7f", b"\b"):
+            typed = ""
+            selected = None
+        else:
+            typed = "?"
+            selected = None
+        draw()
+except KeyboardInterrupt:
+    sys.exit(130)
+finally:
+    termios.tcsetattr(fd, termios.TCSANOW, saved)
+    out.write("\n")
+    out.flush()
+' "$label" "$default" "$prompt_color" "$reset" "$@"
 }
 
 # Decorate display values only. Identity comparisons and CLI arguments use the original strings.
@@ -117,10 +217,8 @@ choose_create_settings() {
         field 'Public IPv4' "$create_ip" "$value_color"
         read_vm_password
         printf '\n'
-        option 1 'Continue'
-        option 2 'Edit settings'
         while true; do
-            choice=$(prompt 'Use these settings' 1) || fail 'Create cancelled.'
+            choice=$(choose 'Use these settings' 1 '1) Continue' '2) Edit settings') || fail 'Create cancelled.'
             case $choice in
                 1) return ;;
                 2) break ;;
@@ -202,11 +300,11 @@ create_scope() {
 }
 choose_network() {
     local v s ip m default_subnet=$subnet
-    v=$(prompt 'VNet CIDR' "$vnet")
+    v=$(prompt 'VNet CIDR' "$vnet") || return 1
     [[ $vnet != "$subnet" ]] || default_subnet=$v
-    s=$(prompt 'Subnet CIDR' "$default_subnet")
-    ip=$(prompt 'Private IPv4' "$private_ip")
-    m=$(prompt 'Management IPv4' "$management/32" "$prompt_color" "$value_color")
+    s=$(prompt 'Subnet CIDR' "$default_subnet") || return 1
+    ip=$(prompt 'Private IPv4' "$private_ip") || return 1
+    m=$(prompt 'Management IPv4' "$management/32" "$prompt_color" "$value_color") || return 1
     if m=$(public_ip "$m") && network_ok "$v" "$s" "$ip"; then
         vnet=$v; subnet=$s; private_ip=$ip; management=$m
     else
@@ -233,7 +331,7 @@ secure_parameters() {
     # Bash builtin printf writes only to stdin. The CLI receives a file path, never the value.
     printf '%s' "$az_lab_password" | jq -eRs --arg username "$username" --arg location "$region" \
         --arg managementIPv4 "$management" --arg imageVersion "$version" --arg labInstance "$instance" \
-        --arg vnetCidr "$vnet" --arg subnetCidr "$subnet" --arg privateIP "$private_ip" '
+        --argjson dataDiskGiB "$data_gib" --arg vnetCidr "$vnet" --arg subnetCidr "$subnet" --arg privateIP "$private_ip" '
         . as $p | $ARGS.named + {adminPassword:$p} | map_values({value:.}) | {parameters:.}' >"$work/params.json" ||
         fail 'Could not prepare the deployment parameters.'
 }
@@ -358,12 +456,110 @@ while True:
         next_poll = time.monotonic() + 12
 ' "$subscription" "$name" "$stack_states"
 }
+show_review() {
+    python3 - "$username" "$subscription_name" "$subscription" "$region" "$version" "$data_gib" \
+        "$management/32" "$vnet" "$subnet" "$private_ip" "$heading_color" "$value_color" "$reset" <<'PY'
+import os
+import re
+import sys
+import unicodedata
+
+(user, subscription, subscription_id, region, version, data_gib, management,
+ vnet, subnet, address, heading, accent, reset) = sys.argv[1:]
+subscription = "".join(c if c.isprintable() else " " for c in subscription)
+
+def field(label, value):
+    return f"{label:<17}  {value}"
+
+def title(text):
+    return heading + text + reset
+
+def cells(text):
+    plain = re.sub(r"\033\[[0-9;]*m", "", text)
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in ("F", "W") else 1 for c in plain)
+
+def named(suffix):
+    return accent + user + reset + "_FortiAIOps_" + suffix
+
+# East US PAYG estimate. The image OS is estimated at E3; data uses E10 or E20.
+storage_monthly = 1.20 + {"100": 9.60, "500": 38.40}[data_gib]
+hourly = 0.338 + 0.005 + storage_monthly / 730
+left = [
+    title("Review Azure lab"), field("Subscription", subscription),
+    field("Subscription ID", subscription_id), field("Region", region),
+    field("Resource group", named("RG")), "",
+    field("VM", named("VM")), field("Size", "Standard_F8s_v2"),
+    field("Marketplace image", "FortiAIOps " + version),
+    field("OS / data disks", f"Image size / {data_gib} GiB"),
+]
+right = [
+    title("Network"), field("Management IPv4", accent + management + reset),
+    field("VNet", vnet), field("Subnet", subnet), field("Private IPv4", address), "",
+    title("Estimated cost (East US, USD)"), field("Per hour", f"${hourly:.2f}"),
+    field("Per day", f"${hourly * 24:.2f}"), "VM, Standard SSDs and one public IPv4.",
+]
+if region != "eastus":
+    right.append(f"Rates in {region} may differ.")
+width = os.get_terminal_size().columns if sys.stdout.isatty() else 0
+left_width = max(map(cells, left))
+print()
+if 2 + left_width + 5 + max(map(cells, right)) < width:
+    divider = "┊" if "utf" in sys.stdout.encoding.lower() else ":"
+    for i in range(max(len(left), len(right))):
+        a = left[i] if i < len(left) else ""
+        b = right[i] if i < len(right) else ""
+        print(f"  {a}{' ' * (left_width - cells(a))}  {divider}  {b}".rstrip())
+else:
+    for line in left + [""] + right:
+        print("  " + line if line else "")
+PY
+}
+
+deployment_details() {
+    local choice disk_choice current field_width=18
+    while true; do
+        heading 'Deployment details'
+        field 'VM' "$(lab_name "${prefix}_VM")"
+        field 'Marketplace image' "$image:$version"
+        field 'Size' 'Standard_F8s_v2'
+        field 'VM username' "$username" "$value_color"
+        field 'OS disk' 'Image size, Standard SSD LRS'
+        field 'Data disk' "$data_gib GiB, Standard SSD LRS"
+        field 'Boot diagnostics' 'Azure-managed storage'
+        heading 'Access'
+        field 'SSH / HTTPS' "TCP 22, 443 from $value_color$management/32$reset"
+        field 'Syslog / telemetry' 'UDP 514, 4013 from all IPv4 sources'
+        field 'Public IP' 'Standard, static IPv4'
+        heading 'On Destroy'
+        note 'Deletes the managed VM, its disks and lab network resources.'
+        note 'The stack-owned group is removed only when it is empty.'
+        choice=$(choose 'Details choice' 1 '1) Back to review' '2) Network settings' '3) Data disk size') || return 1
+        case $choice in
+            1) return 0 ;;
+            2) choose_network || return 1; return 0 ;;
+            3)
+                current=1
+                [[ $data_gib != 500 ]] || current=2
+                while true; do
+                    disk_choice=$(choose 'Data disk' "$current" '1) 100 GiB' '2) 500 GiB' '3) Back') || return 1
+                    case $disk_choice in
+                        1) data_gib=100; return 0 ;;
+                        2) data_gib=500; return 0 ;;
+                        3) break ;;
+                        *) note 'Choose 1, 2, or 3.' ;;
+                    esac
+                done ;;
+            *) note 'Choose 1, 2, or 3.' ;;
+        esac
+    done
+}
+
 create_lab() {
     local az_lab_password=
     lookup_target
     local management=$create_ip vnet=10.250.17.0/24 subnet=10.250.17.0/24 private_ip=10.250.17.10
     local version instance name choice codes
-    local field_width=24 admin_user
+    local data_gib=100 admin_user
     admin_user=$(printf '%s' "$username" | tr 'A-Z' 'a-z')
     case $admin_user in
         administrator|admin|user|user1|test|user2|test1|user3|admin1|a|actuser|adm|admin2|aspnet|backup|console|david|guest|john|owner|root|server|sql|support|sys|test2|test3|user4|user5|video)
@@ -375,33 +571,14 @@ create_lab() {
     instance=$(python3 -c 'import uuid; print(uuid.uuid4())')
     name=$prefix-$instance
     while true; do
-        heading 'Review Azure lab'
-        field 'Subscription' "$subscription_name"
-        field 'Subscription ID' "$subscription"
-        field 'Region / group' "$region / $(lab_name "$group")"
-        field 'VM / size' "$(lab_name "${prefix}_VM") / Standard_F8s_v2"
-        field 'Marketplace image' "FortiAIOps $version"
-        field 'OS / data disks' 'Image size / 100 GiB (Standard SSD LRS)'
-        field 'Provisioning username' "$username" "$value_color"
-        heading 'Network'
-        field 'VNet / subnet' "$vnet / $subnet"
-        field 'Private IPv4' "$private_ip"
-        field 'SSH / HTTPS source' "$management/32" "$value_color"
-        field 'Other resources' 'NIC, NSG, static Standard public IPv4'
-        heading 'Estimated cost (East US, USD)'
-        field 'Per hour' '$0.36'
-        field 'Per day (24 hours)' '$8.59'
-        note 'Pay-as-you-go VM, one public IPv4 and two Standard SSDs.'
-        note 'Disk estimate uses 16 GiB for the OS and 100 GiB for data.'
-        if [[ $region != eastus ]]; then note "Rates in $region may differ."; fi
-        printf '\n'
-        option 1 'Create'
-        option 2 'Cancel'
-        option 3 'Change network settings'
-        choice=$(prompt 'Review choice' 1 "$confirm_color") || choice=2
+        show_review
+        choice=$(choose 'Review choice' 1 '1) Create' '2) Cancel' '3) Network settings' '4) Deployment details') || choice=2
         case $choice in
-            1) break ;; 2) printf 'Create cancelled.\n'; return ;; 3) choose_network ;;
-            *) printf 'Choose 1, 2 or 3.\n' ;;
+            1) break ;;
+            2) printf 'Create cancelled.\n'; return ;;
+            3) choose_network || { printf 'Create cancelled.\n'; return; } ;;
+            4) deployment_details || { printf 'Create cancelled.\n'; return; } ;;
+            *) note 'Choose 1, 2, 3, or 4.' ;;
         esac
     done
     secure_parameters
@@ -636,10 +813,8 @@ review_detached_group() {
 confirm_delete() {
     local choice
     printf '\n'
-    option 1 'Delete'
-    option 2 'Cancel'
     while true; do
-        choice=$(prompt 'Delete choice' 1 "$confirm_color") || choice=2
+        choice=$(choose 'Delete choice' 1 '1) Delete' '2) Cancel') || choice=2
         case $choice in 1) return 0 ;; 2) printf 'Destroy cancelled.\n'; return 1 ;; *) printf 'Choose 1 or 2.\n' ;; esac
     done
 }
@@ -703,11 +878,7 @@ while true; do
     selected=$action
     if [[ $action == menu ]]; then
         heading 'FortiAIOps Azure Cloud Shell'
-        option 1 'Create'
-        option 2 'Verify'
-        option 3 'Destroy'
-        option 0 'Exit'
-        choice=$(prompt 'Selection' 1) || exit 0
+        choice=$(choose 'Selection' 1 '1) Create' '2) Verify' '3) Destroy' '0) Exit') || exit 0
         case $choice in 1) selected=create ;; 2) selected=verify ;; 3) selected=destroy ;; 0) exit 0 ;; *) continue ;; esac
     fi
     case $selected in
