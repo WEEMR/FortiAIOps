@@ -1,0 +1,214 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "14471957716116292327"
+    }
+  },
+  "parameters": {
+    "username": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 24,
+      "metadata": {
+        "description": "Lab owner, case preserved. Use 1–24 letters or digits starting with a letter. Use a new lab username for the portal deployment."
+      }
+    },
+    "managementIPv4": {
+      "type": "string",
+      "metadata": {
+        "description": "Your workstation or VPN public IPv4 address, with or without /32."
+      }
+    },
+    "adminPassword": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Azure VM provisioning password."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('FortiAIOps-{0}', uniqueString(deployment().name, parameters('username')))]",
+      "location": "[deployment().location]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "username": {
+            "value": "[parameters('username')]"
+          },
+          "managementIPv4": {
+            "value": "[parameters('managementIPv4')]"
+          },
+          "adminPassword": {
+            "value": "[parameters('adminPassword')]"
+          },
+          "location": {
+            "value": "[deployment().location]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "2515125045244188979"
+            }
+          },
+          "parameters": {
+            "username": {
+              "type": "string"
+            },
+            "managementIPv4": {
+              "type": "string"
+            },
+            "adminPassword": {
+              "type": "securestring"
+            },
+            "location": {
+              "type": "string"
+            },
+            "instance": {
+              "type": "string",
+              "defaultValue": "[newGuid()]"
+            }
+          },
+          "variables": {
+            "letters": "abcdefghijklmnopqrstuvwxyz",
+            "characters": "[range(0, length(parameters('username')))]",
+            "invalidCharacters": "[filter(variables('characters'), lambda('i', not(contains(format('{0}0123456789', variables('letters')), toLower(substring(parameters('username'), lambdaVariables('i'), 1))))))]",
+            "validName": "[and(contains(variables('letters'), toLower(take(parameters('username'), 1))), empty(variables('invalidCharacters')))]",
+            "reservedNames": "[split('administrator admin user user1 test user2 test1 user3 admin1 a actuser adm admin2 aspnet backup console david guest john owner root server sql support sys test2 test3 user4 user5 video', ' ')]",
+            "owner": "[if(and(variables('validName'), not(contains(variables('reservedNames'), toLower(parameters('username'))))), parameters('username'), fail('Use a non-reserved username starting with a letter and containing only letters and digits.'))]",
+            "prefix": "[format('{0}_FortiAIOps', variables('owner'))]",
+            "address": "[split(parameters('managementIPv4'), '/')[0]]",
+            "validHost": "[and(or(equals(parameters('managementIPv4'), variables('address')), equals(parameters('managementIPv4'), format('{0}/32', variables('address')))), equals(length(split(variables('address'), '.')), 4))]",
+            "parsed": "[if(variables('validHost'), parseCidr(format('{0}/32', variables('address'))).network, fail('Enter a single management IPv4 address, with or without /32.'))]",
+            "excluded": "[split('0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4', ' ')]",
+            "blockedNetworks": "[filter(variables('excluded'), lambda('cidr', equals(parseCidr(format('{0}/{1}', variables('parsed'), last(split(lambdaVariables('cidr'), '/')))).network, first(split(lambdaVariables('cidr'), '/')))))]",
+            "globallyRoutable": "[or(empty(variables('blockedNetworks')), contains(createArray('192.0.0.9', '192.0.0.10'), variables('parsed')))]",
+            "ipv4": "[if(variables('globallyRoutable'), variables('parsed'), fail('Enter the public IPv4 address of your workstation or VPN.'))]",
+            "family": "FortiAIOps-Bicep-v1",
+            "tags": {
+              "ManagedBy": "[variables('family')]",
+              "Owner": "[variables('owner')]",
+              "LabInstance": "[parameters('instance')]",
+              "environment": "[format('{0}_LAB', variables('prefix'))]"
+            },
+            "labTemplate": "https://raw.githubusercontent.com/WEEMR/FortiAIOps/terraform-2026-12-05.2/scripts/Terraform/releases/2026-12-05.2/FortiAIOps_Terraform/Azure/FortiAIOps.json"
+          },
+          "resources": {
+            "group": {
+              "@options": {
+                "onlyIfNotExists": []
+              },
+              "type": "Microsoft.Resources/resourceGroups",
+              "apiVersion": "2022-09-01",
+              "name": "[if(not(empty(variables('ipv4'))), format('{0}_RG', variables('prefix')), fail('A management IPv4 address is required.'))]",
+              "location": "[parameters('location')]",
+              "tags": "[variables('tags')]"
+            },
+            "stack": {
+              "@options": {
+                "onlyIfNotExists": []
+              },
+              "type": "Microsoft.Resources/deploymentStacks",
+              "apiVersion": "2024-03-01",
+              "name": "[format('{0}-{1}', variables('prefix'), parameters('instance'))]",
+              "location": "[parameters('location')]",
+              "tags": "[union(variables('tags'), createObject('LabAccess', 'AzureRBAC'))]",
+              "properties": {
+                "actionOnUnmanage": {
+                  "resources": "delete",
+                  "resourceGroups": "detach",
+                  "managementGroups": "detach"
+                },
+                "denySettings": {
+                  "mode": "none"
+                },
+                "templateLink": {
+                  "uri": "[variables('labTemplate')]"
+                },
+                "parameters": {
+                  "username": {
+                    "value": "[if(and(and(and(equals(tryGet(reference('group', '2022-09-01', 'full').tags, 'LabInstance'), parameters('instance')), equals(tryGet(reference('group', '2022-09-01', 'full').tags, 'ManagedBy'), variables('family'))), equals(tryGet(reference('group', '2022-09-01', 'full').tags, 'Owner'), variables('owner'))), equals(reference('group', '2022-09-01', 'full').location, parameters('location'))), variables('owner'), fail('The resource group already exists. Choose another username, or use Cloud Shell to verify or reuse your lab.'))]"
+                  },
+                  "managementIPv4": {
+                    "value": "[variables('ipv4')]"
+                  },
+                  "adminPassword": {
+                    "value": "[parameters('adminPassword')]"
+                  },
+                  "labInstance": {
+                    "value": "[parameters('instance')]"
+                  },
+                  "location": {
+                    "value": "[parameters('location')]"
+                  }
+                }
+              },
+              "dependsOn": [
+                "group"
+              ]
+            }
+          },
+          "outputs": {
+            "consoleURL": {
+              "type": "string",
+              "value": "[reference('stack').outputs.consoleURL.value]"
+            },
+            "publicIP": {
+              "type": "string",
+              "value": "[reference('stack').outputs.publicIP.value]"
+            },
+            "privateIPAddress": {
+              "type": "string",
+              "value": "[reference('stack').outputs.privateIPAddress.value]"
+            },
+            "vmResourceId": {
+              "type": "string",
+              "value": "[reference('stack').outputs.vmResourceId.value]"
+            },
+            "vmId": {
+              "type": "string",
+              "value": "[reference('stack').outputs.vmId.value]"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "consoleURL": {
+      "type": "string",
+      "value": "[reference(subscriptionResourceId('Microsoft.Resources/deployments', format('FortiAIOps-{0}', uniqueString(deployment().name, parameters('username')))), '2025-04-01').outputs.consoleURL.value]"
+    },
+    "publicIP": {
+      "type": "string",
+      "value": "[reference(subscriptionResourceId('Microsoft.Resources/deployments', format('FortiAIOps-{0}', uniqueString(deployment().name, parameters('username')))), '2025-04-01').outputs.publicIP.value]"
+    },
+    "privateIPAddress": {
+      "type": "string",
+      "value": "[reference(subscriptionResourceId('Microsoft.Resources/deployments', format('FortiAIOps-{0}', uniqueString(deployment().name, parameters('username')))), '2025-04-01').outputs.privateIPAddress.value]"
+    },
+    "vmResourceId": {
+      "type": "string",
+      "value": "[reference(subscriptionResourceId('Microsoft.Resources/deployments', format('FortiAIOps-{0}', uniqueString(deployment().name, parameters('username')))), '2025-04-01').outputs.vmResourceId.value]"
+    },
+    "vmId": {
+      "type": "string",
+      "value": "[reference(subscriptionResourceId('Microsoft.Resources/deployments', format('FortiAIOps-{0}', uniqueString(deployment().name, parameters('username')))), '2025-04-01').outputs.vmId.value]"
+    }
+  }
+}
