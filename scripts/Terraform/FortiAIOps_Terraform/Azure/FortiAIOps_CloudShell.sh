@@ -7,7 +7,9 @@ set -euo pipefail
 umask 077
 export AZURE_CORE_COLLECT_TELEMETRY=no AZURE_LOGGING_ENABLE_LOG_FILE=no
 export AZURE_CORE_ONLY_SHOW_ERRORS=yes
-release_version=2026-12-05.3
+release_version=2026-12-05.5
+deployment_estimate_seconds=180
+startup_estimate_seconds=900
 template_sha=bb0ae5edc32e776d7c8308cc570faea2a8a2e3eb5652e73798847ee3c7ce9617
 image=fortinet:fortinet-fortiaiops:fortinet_fortiaiops-vm
 family=FortiAIOps-Bicep-v1
@@ -422,9 +424,10 @@ submit_stack() {
         return 1
     fi
 }
-stack_progress() {
+progress() {
     python3 -c '
 import json
+import math
 import os
 import select
 import shutil
@@ -432,80 +435,144 @@ import subprocess
 import sys
 import time
 
-subscription, stack, spellings = sys.argv[1:]
+mode, seconds, subscription, stack, spellings = sys.argv[1:]
+budget = int(seconds)
 states = {s.casefold(): s for s in json.loads(spellings)}
 terminal_states = {"Succeeded", "Failed", "Canceled"}
+interactive = sys.stdout.isatty()
 term = os.getenv("TERM", "dumb")
-tty = sys.stdout.isatty() and term != "dumb" and "NO_COLOR" not in os.environ
-color = tty
+color = interactive and term != "dumb" and "NO_COLOR" not in os.environ
 rich = color and ("256color" in term or "direct" in term or os.getenv("COLORTERM") in ("truecolor", "24bit"))
-unicode = tty and sys.stdout.encoding.lower().replace("-", "") == "utf8"
+unicode = interactive and term != "dumb" and sys.stdout.encoding.lower().replace("-", "") == "utf8"
 shades = ("38;5;37", "38;5;43", "38;5;79", "38;5;116", "38;5;159") if rich else ("36",)
+fill, rail = ("━", "─") if unicode else ("=", ".")
 start = time.monotonic()
+previous_width = 0
+
+def clock(seconds):
+    return f"{seconds // 60}:{seconds % 60:02d}"
 
 def tint(value, code):
-    return f"\033[{code}m{value}\033[0m" if color else value
+    return f"\033[{code}m{value}\033[0m" if color and value else value
 
-def reported_state():
-    cmd = ["az", "stack", "sub", "show", "--subscription", subscription, "--name", stack,
-           "--only-show-errors", "--query", "properties.provisioningState || provisioningState", "-o", "tsv"]
-    try:
-        reply = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=5)
-    except subprocess.TimeoutExpired:
-        return None
-    return states.get(reply.stdout.strip().casefold()) if reply.returncode == 0 else None
-
-def draw(state, elapsed, final):
-    duration = f"{int(elapsed) // 60}:{int(elapsed) % 60:02d}"
-    if not tty:
-        print(f"Azure stack  {state}  {duration} elapsed", flush=True)
+def draw(state, elapsed, final=False):
+    global previous_width
+    remaining = max(0, math.ceil(budget - elapsed))
+    startup = mode == "startup"
+    terminal_error = final and not startup and state != "Succeeded"
+    pct = (100 if final else min(99, int(100 * elapsed / budget)))
+    label = "Boot estimate" if startup else "Azure stack"
+    duration = clock(int(elapsed)) + " elapsed" if final or not remaining else clock(remaining) + " left"
+    if startup:
+        duration = clock(remaining) + " left"
+    value = "" if terminal_error else f"{pct}%"
+    detail = "  ".join(s for s in (value, state, duration) if s)
+    if not interactive:
+        print(f"{label}  {detail}", flush=True)
         return
     columns = max(1, shutil.get_terminal_size((80, 24)).columns - 1)
-    label = "Azure stack  " if columns >= 44 else ""
-    width = min(42, columns - len(label + state + duration) - 4)
+    prefix = label + "  " if columns >= 70 else ""
+    gap = "  "
+    width = min(42, columns - len(prefix + detail + gap))
     if width < 5:
-        line = (state + "  " + duration)[:columns]
+        prefix, gap = "", " "
+        short_time = clock(int(elapsed)) if final and not startup else clock(remaining)
+        if not final and not remaining:
+            short_time = "+" + clock(int(elapsed))
+        detail = " ".join(s for s in (value, state, short_time) if s)
+        if len(detail) > columns:
+            detail = state if terminal_error else f"{value} {short_time}"
+        width = columns - len(detail + gap)
+    if width >= 3:
+        filled = 0 if terminal_error else width * pct // 100
+        track = "".join(tint(fill * (round((i+1)*filled/len(shades)) - round(i*filled/len(shades))), shade)
+                        for i, shade in enumerate(shades))
+        if filled < width and not terminal_error:
+            track += tint("◉" if unicode else ">", "1;36")
+            filled += 1
+        track += tint(rail * (width - filled), "31" if terminal_error else "2")
+        line = prefix + track + gap + detail
     else:
-        fill, rail, tip = ("━", "─", "◉") if unicode else ("=", ".", ">")
-        if state == "Succeeded" and final:
-            track = "".join(tint(fill * ((i + 1) * width // len(shades) - i * width // len(shades)), shade)
-                            for i, shade in enumerate(shades))
-        elif final:
-            track = tint(rail * width, "33" if state == "Unconfirmed" else "31")
-        else:
-            # This short traveling pulse indicates activity, not a percentage.
-            size = min(5, width)
-            travel = width - size
-            position = travel - abs(int(elapsed * 2) % max(1, 2 * travel) - travel)
-            pulse = "".join(tint(tip if i == size - 1 else fill, shades[i * len(shades) // size]) for i in range(size))
-            track = tint(rail * position, "2") + pulse + tint(rail * (width - position - size), "2")
-        status_color = "33" if state == "Unconfirmed" else ("31" if final and state != "Succeeded" else "1;36")
-        line = label + track + "  " + tint(state, status_color) + "  " + duration
-    print("\r\033[2K" + line, end="\n" if final else "", flush=True)
+        line = detail[:columns]
+    if not color:
+        used = len(line)
+        line = line.ljust(min(columns, previous_width))
+        previous_width = used
+    print(("\r\033[2K" if color else "\r") + line, end="\n" if final else "", flush=True)
 
-state = "Submitting"
-next_poll, next_report = start + 1, start
-last_report = None
-while True:
-    now = time.monotonic()
-    if tty or state != last_report or now >= next_report:
-        draw(state, now - start, False)
-        last_report, next_report = state, now + 30
-    if select.select([sys.stdin], [], [], 0.5)[0]:
-        result = sys.stdin.readline().strip()
-        if result not in terminal_states and result != "Create failed":
-            checked = reported_state()
-            result = checked if checked in terminal_states else "Unconfirmed"
-        draw(result, time.monotonic() - start, True)
-        if result == "Unconfirmed":
-            sys.exit(2)
-        sys.exit(0 if result == "Succeeded" else 1)
-    if time.monotonic() >= next_poll:
-        value = reported_state()
-        # The foreground create command also has to finish successfully.
-        state = "Finishing" if value == "Succeeded" else (value or "Awaiting status")
-        next_poll = time.monotonic() + 12
-' "$subscription" "$name" "$stack_states"
+def startup_timer():
+    while True:
+        elapsed = time.monotonic() - start
+        done = elapsed >= budget
+        draw("", elapsed, done)
+        if done:
+            print("Startup estimate elapsed. Use Verify for VM status and the console URL.")
+            return
+        if select.select([sys.stdin], [], [], min(1, budget - elapsed))[0]:
+            sys.stdin.readline()
+            print("\nStartup timer skipped. Use Verify for VM status and the console URL.")
+            return
+
+def stack_timer():
+    poll_command = ["az", "stack", "sub", "show", "--subscription", subscription, "--name", stack,
+                    "--only-show-errors", "--query", "properties.provisioningState || provisioningState", "-o", "tsv"]
+    pending = None
+    state = "Submitting"
+    last_report = None
+    next_poll, next_report = start + 1, start
+    try:
+        while True:
+            now = time.monotonic()
+            if interactive or state != last_report or now >= next_report:
+                draw(state, now - start)
+                last_report, next_report = state, now + 30
+            if select.select([sys.stdin], [], [], 0.5)[0]:
+                result = sys.stdin.readline().strip()
+                if result not in terminal_states and result != "Create failed":
+                    try:
+                        reply = subprocess.run(poll_command, capture_output=True, text=True,
+                                               stdin=subprocess.DEVNULL, timeout=5)
+                        checked = states.get(reply.stdout.strip().casefold()) if reply.returncode == 0 else None
+                    except subprocess.TimeoutExpired:
+                        checked = None
+                    result = checked if checked in terminal_states else "Unconfirmed"
+                draw(result, time.monotonic() - start, True)
+                return 0 if result == "Succeeded" else (2 if result == "Unconfirmed" else 1)
+            now = time.monotonic()
+            if pending is None and now >= next_poll:
+                pending = subprocess.Popen(poll_command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                           stderr=subprocess.DEVNULL, text=True)
+                deadline = now + 5
+            if pending is not None and (pending.poll() is not None or now >= deadline):
+                if pending.poll() is None:
+                    pending.kill()
+                reply, _ = pending.communicate()
+                observed = states.get(reply.strip().casefold()) if pending.returncode == 0 else None
+                state = "Finishing" if observed == "Succeeded" else (observed or "Awaiting status")
+                pending, next_poll = None, now + 12
+    finally:
+        if pending is not None:
+            if pending.poll() is None:
+                pending.kill()
+            pending.communicate()
+
+try:
+    if mode == "startup":
+        startup_timer()
+    else:
+        sys.exit(stack_timer())
+except KeyboardInterrupt:
+    print()
+    sys.exit(130)
+' "$1" "$2" "$subscription" "$name" "$stack_states"
+}
+
+show_startup_estimate() {
+    heading 'Appliance startup'
+    note 'Allow about 15 minutes for FortiAIOps to initialize. Verify shows VM status and the console URL.'
+    [[ -t 0 && -t 1 ]] || return 0
+    note 'Press Enter to skip the startup timer.'
+    progress startup "$startup_estimate_seconds"
 }
 show_review() {
     python3 - "$username" "$subscription_name" "$subscription" "$region" "$version" "$data_gib" \
@@ -642,7 +709,8 @@ create_lab() {
     printf 'Creating %s ...\n' "$(lab_name "$name")"
     : >"$work/create-codes"
     local result=0
-    submit_stack | stack_progress || result=$?
+    note 'Deployment estimate: 3 minutes. Azure confirms completion.'
+    submit_stack | progress stack "$deployment_estimate_seconds" || result=$?
     rm -f -- "$work/params.json"
     if [[ $result == 2 ]]; then
         fail "Azure has not confirmed the final state of $name. Run Verify before trying Create again."
@@ -652,6 +720,7 @@ create_lab() {
         return 1
     fi
     success "$(lab_name "$group") created. Select Verify for access details."
+    show_startup_estimate
 }
 get_stack() {
     local matches count choice selected_stack stack_region entered=$username
