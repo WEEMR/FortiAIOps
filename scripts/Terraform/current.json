@@ -2,8 +2,8 @@
   "edition": "terraform",
   "files": {
     "FortiAIOps_MultiCloud_Terraform.zip": {
-      "sha256": "e861dc26dc3e6ffec3e4bd20d4a7382036980c704d720dc26e126deb2f249b74",
-      "size": 66282
+      "sha256": "b5279c1847dd88c525b527245055129b1cf9298b3f604df9ad25f9713031a965",
+      "size": 68567
     },
     "FortiAIOps_Terraform/.gitignore": {
       "sha256": "a04e55bc1081d40bc1f4b8a4cdb6434acc05db23a5130fbca5a8eb48836a2508",
@@ -26,12 +26,12 @@
       "size": 6182
     },
     "FortiAIOps_Terraform/AWS/FortiAIOps_CloudFormation.yaml": {
-      "sha256": "137b8897c645a6ae8ec75ae5aad4c6aec04d1a5c7adb5d0c8cb1442fd468e5aa",
-      "size": 19183
+      "sha256": "779b5289abc5ffda6ff49f8009fe11c1fd8be3ad951fd485f3137a802d9e9ef6",
+      "size": 19338
     },
     "FortiAIOps_Terraform/AWS/FortiAIOps_CloudShell.sh": {
-      "sha256": "60dd53c20f63a9eef885761a3796c610c24ad1d4b28b0c7387b253108b20ab60",
-      "size": 31446
+      "sha256": "0e2ef1b0c152e328670ea2bf8aae0601eb1bfc48979bb1cce1723dc0a668467e",
+      "size": 37646
     },
     "FortiAIOps_Terraform/AWS/output.tf": {
       "sha256": "be8cb943216539cf1ce1876ca9ff0c5cc47423e8b45334848a27e9a62f00f591",
@@ -98,8 +98,8 @@
       "size": 1518
     },
     "FortiAIOps_Terraform/README.md": {
-      "sha256": "23ccba47159c777a593ceb7388375a6e2466b0e1a2b0619e7689219f42ac25cc",
-      "size": 18982
+      "sha256": "c522126655a1e5afa378ad9582ce8c711ea951259204397299f74ea79f7f2f46",
+      "size": 19355
     },
     "FortiAIOps_Terraform/Shared_Resources/Management_Access.tf": {
       "sha256": "4b9b6f5abe634090a700345686520702e533e45c4cde47da0c521a8339a58639",
@@ -138,10 +138,10 @@
       "size": 4346
     },
     "SHA256SUMS": {
-      "sha256": "8b3f35ef4a624078d26aeec5bf0d0b5f8699d4e1579db3ef9860b8d39fe459e8",
+      "sha256": "82527eafa829fce9eafcbaed330817d218e3f49faf7eff16229a9c2d83a52752",
       "size": 3753
     }
   },
   "schema_version": 1,
-  "version": "2026-12-04.24"
+  "version": "2026-12-05.1"
 }

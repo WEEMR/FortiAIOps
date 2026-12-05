@@ -4,7 +4,7 @@ Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: {default: Appliance and access}
-        Parameters: [FortiAIOpsAmi, ManagementCIDR, NamePrefix, InstanceType]
+        Parameters: [FortiAIOpsAmi, ManagementCIDR, NamePrefix, InstanceType, DataDiskGiB]
       - Label: {default: IPv4 network}
         Parameters: [VpcCIDR, SubnetCIDR, PrivateIP]
 
@@ -27,6 +27,11 @@ Parameters:
     Type: String
     Default: t3.2xlarge
     Description: EC2 instance type compatible with the AMI in the selected region.
+  DataDiskGiB:
+    Type: Number
+    Default: 100
+    AllowedValues: [100, 500]
+    Description: Data disk capacity in GiB (gp3).
   VpcCIDR:
     Type: String
     Default: 10.250.17.0/24
@@ -380,7 +385,7 @@ Resources:
         - DeviceName: !GetAtt MetadataLookup.RootDevice
           Ebs: {VolumeType: gp3, VolumeSize: 17, DeleteOnTermination: true}
         - DeviceName: /dev/sdb
-          Ebs: {VolumeType: gp3, VolumeSize: 100, DeleteOnTermination: true}
+          Ebs: {VolumeType: gp3, VolumeSize: !Ref DataDiskGiB, DeleteOnTermination: true}
       PropagateTagsToVolumeOnCreation: true
       Tags:
         - {Key: Name, Value: !Sub '${NamePrefix}_FortiAIOps_VM'}

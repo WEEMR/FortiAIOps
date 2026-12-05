@@ -4,11 +4,12 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-04.22
+release_version=2026-12-05.1
 template_name=FortiAIOps_CloudFormation.yaml
-template_sha=137b8897c645a6ae8ec75ae5aad4c6aec04d1a5c7adb5d0c8cb1442fd468e5aa
+template_sha=779b5289abc5ffda6ff49f8009fe11c1fd8be3ad951fd485f3137a802d9e9ef6
 reviewed_templates=(
     "$template_sha"
+    137b8897c645a6ae8ec75ae5aad4c6aec04d1a5c7adb5d0c8cb1442fd468e5aa
     985597a289b0ec5b409bc7fe572bf04a6c2fb334cd75d3791de9f46411e1c4d5
     a220745172c2a56231ed51f7c1b2b9a74b8146f4666fd0bf515eb8ae29c7c8d8
     18245fe5bbdf7217b39a50e3304367e7be868065cc35f800086f3968b4efbe80
@@ -254,9 +255,224 @@ except ValueError as error:
 PY
 }
 
+review_menu() {
+    local label=$1 default=$2 i=0 item
+    shift 2
+    if [[ ! -t 0 || ! -t 2 || ${TERM:-dumb} == dumb ]]; then
+        printf '\n' >&2
+        for item in "$@"; do
+            i=$((i + 1))
+            printf '  %d) %s' "$i" "$item" >&2
+        done
+        printf '\n\n' >&2
+        prompt "$label" "$default"
+        return
+    fi
+
+    # stdin is the terminal; stdout returns only the chosen number to Bash.
+    python3 -c '
+import os
+import select
+import signal
+import sys
+import termios
+
+label, default, accent, reset, *options = sys.argv[1:]
+fd, out = sys.stdin.fileno(), sys.stderr
+selected = int(default) - 1
+typed = ""
+height = 0
+
+def draw():
+    global height
+    width = os.get_terminal_size(out.fileno()).columns or 80
+    lines, line = [], ""
+    for n, name in enumerate(options):
+        prefix = f"{n+1}) {name}"
+        suffix = " <--" if n == selected else "    "
+        if line and len(line) + len(prefix) + 6 >= width:
+            lines.append(line.rstrip())
+            line = ""
+        line += "  " + prefix + suffix
+    lines.append(line.rstrip())
+    if height:
+        out.write(f"\r\033[{height-1}A\033[J")
+    hint = f" [{selected + 1}]: " if selected >= 0 else ": choose a number"
+    lines += ["", f"  {label}{hint}"]
+    height = len(lines)
+    text = "\n".join(lines)
+    if selected >= 0 and accent:
+        marker = f"{selected+1}) {options[selected]} <--"
+        text = text.replace(marker, accent + marker + reset, 1)
+    out.write(text)
+    out.flush()
+
+def interrupted(*unused):
+    raise KeyboardInterrupt
+
+saved = termios.tcgetattr(fd)
+mode = saved.copy()
+mode[3] &= ~(termios.ICANON | termios.ECHO)
+mode[6] = saved[6][:]
+mode[6][termios.VMIN], mode[6][termios.VTIME] = 1, 0
+for sig in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(sig, interrupted)
+try:
+    termios.tcsetattr(fd, termios.TCSANOW, mode)
+    out.write("\n  Arrow keys or number, then Enter.\n")
+    draw()
+    while True:
+        key = os.read(fd, 1)
+        if key in (b"", b"\x04"):
+            sys.exit(2)
+        if key in (b"\n", b"\r"):
+            if selected >= 0:
+                print(selected + 1)
+                break
+            typed = ""
+            draw()
+            continue
+        if key == b"\x1b":
+            sequence = b""
+            while len(sequence) < 12 and select.select([fd], [], [], 0.15)[0]:
+                byte = os.read(fd, 1)
+                sequence += byte
+                if not byte or (len(sequence) > 1 and 64 <= byte[0] <= 126):
+                    break
+            if sequence in (b"[A", b"[D", b"OA", b"OD", b"[B", b"[C", b"OB", b"OC"):
+                step = -1 if sequence[-1:] in (b"A", b"D") else 1
+                selected = (max(0, selected) + step) % len(options)
+                typed = ""
+            else:
+                sys.exit(2)
+        elif key.isdigit() and not typed:
+            typed = key.decode("ascii")
+            selected = int(typed) - 1
+            if not 0 <= selected < len(options):
+                selected = -1
+        elif key in (b"\x7f", b"\b"):
+            typed = ""
+            selected = -1
+        else:
+            typed, selected = "?", -1
+        draw()
+except KeyboardInterrupt:
+    sys.exit(130)
+finally:
+    termios.tcsetattr(fd, termios.TCSANOW, saved)
+    out.write("\n")
+    out.flush()
+' "$label" "$default" "$prompt_color" "$reset" "$@"
+}
+
+show_stack_review() {
+    python3 - "$stack_name" "$account" "$region" "$size" "$ami" "$data_gib" "$username" \
+        "$cidr" "$vpc" "$subnet" "$private_ip" "$hourly" "$daily" "$heading_color" "$value_color" "$reset" <<'PY'
+import re
+import shutil
+import sys
+
+(stack, account, region, size, ami, disk, user, cidr, vpc, subnet, ip, hourly,
+ daily, title_color, accent, reset) = sys.argv[1:]
+utf = "utf" in sys.stdout.encoding.lower()
+def title(text):
+    return title_color + text + reset
+
+def named(text):
+    return accent + user + reset + text[len(user):]
+
+def field(label, value, width=11):
+    return f"{label:<{width}}  {value}"
+
+left = [
+    title("Review stack"), field("Stack", named(stack)), field("Account", account), field("Region", region),
+    "", field("Instance", size), field("AMI", ami), field("OS / data", f"17 / {disk} GiB (gp3)"),
+    "", field("SSH key", named(f"{user}_FortiAIOps_Key")),
+    field("IAM role", named(f"{user}_FortiAIOps_HelperRole_{region.replace('-', '_')}")),
+]
+right = [
+    title("Network"), field("Management IPv4", accent + cidr + reset, 15),
+    field("VPC", vpc, 15), field("Subnet", subnet, 15), field("Private IP", ip, 15), "",
+    title("Estimated cost · N. Virginia" if utf else "Estimated cost (N. Virginia)"),
+    field("Per hour", hourly, 15), field("Per day", daily, 15), "", "EC2, gp3 storage and one public IPv4.",
+]
+if region != "us-east-1":
+    right.append(f"Rates in {region} may differ.")
+
+def cells(text):
+    return len(re.sub(r"\033\[[0-9;]*m", "", text))
+
+width = shutil.get_terminal_size((80, 24)).columns
+left_width = max(map(cells, left))
+print()
+if sys.stdout.isatty() and width >= 2 + left_width + 5 + max(map(cells, right)) + 1:
+    for i in range(max(len(left), len(right))):
+        a = left[i] if i < len(left) else ""
+        b = right[i] if i < len(right) else ""
+        divider = "┊" if utf else ":"
+        print(f"  {a}{' ' * (left_width - cells(a))}  {divider}  {b}".rstrip())
+else:
+    for row in left + [""] + right:
+        print("  " + row if row else "")
+PY
+}
+
+edit_review_network() {
+    local next_vpc next_subnet next_ip next_public next_cidr subnet_default=$subnet
+    heading 'Network settings'
+    next_vpc=$(prompt 'VPC CIDR' "$vpc") || return 1
+    if [[ $subnet == "$vpc" ]]; then subnet_default=$next_vpc; fi
+    next_subnet=$(prompt 'Subnet CIDR' "$subnet_default") || return 1
+    next_ip=$(prompt 'Private IPv4 address' "$private_ip") || return 1
+    next_public=$(prompt 'Management IPv4' "$cidr" "$prompt_color" "$value_color") || return 1
+    if next_cidr=$(management_cidr "$next_public") && valid_network "$next_vpc" "$next_subnet" "$next_ip"; then
+        vpc=$next_vpc
+        subnet=$next_subnet
+        private_ip=$next_ip
+        cidr=$next_cidr
+    else
+        printf 'Network changes discarded. Select Network settings to edit again.\n' >&2
+    fi
+    return 0
+}
+
+deployment_details() {
+    local action disk_choice disk_default
+    while true; do
+        heading 'Deployment details'
+        field 'Instance / AMI' "$size / $ami"
+        field 'OS / data disks' "17 / $data_gib GiB (gp3)"
+        field 'On stack deletion' 'Both disks are deleted; the Elastic IP is released.'
+        heading 'Access'
+        field 'SSH / HTTPS' "TCP 22, 443 from $cidr"
+        field 'Syslog / telemetry' 'UDP 514, 4013 from all IPv4 sources'
+        field 'SSH key' "$(display_target "${username}_FortiAIOps_Key")"
+        heading 'CloudFormation helper'
+        field 'Lambda' "${username}_FortiAIOps_Helper"
+        field 'IAM role' "$(display_target "${username}_FortiAIOps_HelperRole_${region//-/_}")"
+        note 'Checks the AMI, configures VPC defaults and tags lab resources.'
+        action=$(review_menu 'Details choice' 1 'Back to review' 'Network settings' 'Data disk size') || return 1
+        case "$action" in
+            1) return 0 ;;
+            2) edit_review_network || return 1
+               return 0 ;;
+            3) disk_default=1
+               [[ $data_gib != 500 ]] || disk_default=2
+               disk_choice=$(review_menu 'Data disk' "$disk_default" '100 GiB' '500 GiB' 'Back') || return 1
+               case "$disk_choice" in
+                   1) data_gib=100; return 0 ;;
+                   2) data_gib=500; return 0 ;;
+                   3) ;;
+                   *) note 'Choose 1, 2, or 3.' ;;
+               esac ;;
+            *) note 'Choose 1, 2, or 3.' ;;
+        esac
+    done
+}
+
 create_lab() {
     local ami cidr size vpc subnet private_ip parameters choice created hourly daily
-    local next_vpc next_subnet next_ip next_public next_cidr subnet_default
+    local data_gib=100
     get_template_file
     cidr=$create_cidr
     ami=$(aws_call ssm get-parameter --name "$marketplace_ami" --query Parameter.Value --output text) ||
@@ -267,66 +483,25 @@ create_lab() {
     vpc=10.250.17.0/24
     subnet=$vpc
     private_ip=10.250.17.10
-    # US East (N. Virginia): Linux On-Demand, one IPv4 and gp3 storage over a 730-hour month.
-    read -r hourly daily < <(LC_ALL=C awk 'BEGIN {
-        rate = 0.3328 + 0.005 + (17 + 100) * 0.08 / 730
-        printf "$%.2f $%.2f\n", rate, rate * 24
-    }')
-
     while true; do
-        heading 'Review stack'
-        field 'Stack' "$(display_target "$stack_name")"
-        field 'Account / region' "$account / $region"
-        printf '\n'
-        field 'Instance / AMI' "$size / $ami"
-        field 'OS / data disks' '17 GiB / 100 GiB (gp3)'
-        field 'SSH key to create' "$(display_target "${username}_FortiAIOps_Key")"
-        field 'IAM role to create' "$(display_target "${username}_FortiAIOps_HelperRole_${region//-/_}")"
-
-        heading 'Network'
-        field 'Management IPv4' "$cidr" "$value_color"
-        field 'VPC / subnet' "$vpc / $subnet"
-        field 'Private IP' "$private_ip"
-
-        heading 'Estimated cost (N. Virginia)'
-        field 'Per hour' "$hourly"
-        field 'Per day (24 hours)' "$daily"
-        note 'EC2, gp3 storage and one public IPv4.'
-        if [[ $region != us-east-1 ]]; then note "Rates in $region may differ."; fi
-
-        printf '\n'
-        option 1 'Create'
-        option 2 'Cancel'
-        option 3 'Change network settings'
-        printf '\n'
-        choice=$(prompt 'Review choice' 1) || choice=2
+        # N. Virginia On-Demand compute, one IPv4 and gp3 storage over a 730-hour month.
+        read -r hourly daily < <(LC_ALL=C awk -v data="$data_gib" 'BEGIN {
+            rate = 0.3328 + 0.005 + (17 + data) * 0.08 / 730
+            printf "$%.2f $%.2f\n", rate, rate * 24
+        }')
+        show_stack_review
+        choice=$(review_menu 'Review choice' 1 'Create' 'Cancel' 'Network settings' 'Deployment details') || choice=2
         case "$choice" in
             1) break ;;
-            2)
-                printf 'Create cancelled.\n'
-                return ;;
-            3)
-                heading 'Network settings'
-                next_vpc=$(prompt 'VPC CIDR' "$vpc")
-                subnet_default=$subnet
-                if [[ $subnet == "$vpc" ]]; then subnet_default=$next_vpc; fi
-                next_subnet=$(prompt 'Subnet CIDR' "$subnet_default")
-                next_ip=$(prompt 'Private IPv4 address' "$private_ip")
-                next_public=$(prompt 'Management IPv4' "$cidr" "$prompt_color" "$value_color")
-                if next_cidr=$(management_cidr "$next_public") && valid_network "$next_vpc" "$next_subnet" "$next_ip"; then
-                    vpc=$next_vpc
-                    subnet=$next_subnet
-                    private_ip=$next_ip
-                    cidr=$next_cidr
-                else
-                    printf 'Network changes discarded. Select 3 to edit again.\n' >&2
-                fi ;;
-            *) printf 'Select 1, 2, or 3.\n' >&2 ;;
+            2) printf 'Create cancelled.\n'; return ;;
+            3) edit_review_network || { printf 'Create cancelled.\n'; return; } ;;
+            4) deployment_details || { printf 'Create cancelled.\n'; return; } ;;
+            *) note 'Choose 1, 2, 3, or 4.' ;;
         esac
     done
 
     parameters=$(jq -cn --arg FortiAIOpsAmi "$ami" --arg ManagementCIDR "$cidr" \
-        --arg NamePrefix "$username" --arg InstanceType "$size" --arg VpcCIDR "$vpc" --arg SubnetCIDR "$subnet" \
+        --arg NamePrefix "$username" --arg InstanceType "$size" --arg DataDiskGiB "$data_gib" --arg VpcCIDR "$vpc" --arg SubnetCIDR "$subnet" \
         --arg PrivateIP "$private_ip" '$ARGS.named | to_entries | map({ParameterKey:.key, ParameterValue:.value})')
     created=$(aws_call cloudformation create-stack --stack-name "$stack_name" \
         --template-body "file://$work/template.yaml" --parameters "$parameters" --capabilities CAPABILITY_NAMED_IAM \
