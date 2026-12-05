@@ -2,8 +2,8 @@
   "edition": "terraform",
   "files": {
     "FortiAIOps_MultiCloud_Terraform.zip": {
-      "sha256": "7ff84ff75c6b7e639259c811040ae595a0f0e686d2fdb5b2fab2e8846e560202",
-      "size": 77081
+      "sha256": "cfec84b0d11a699f9c309bc15fa68356de9aed3c96da4da63a71ec09a8aa04ad",
+      "size": 79274
     },
     "FortiAIOps_Terraform/.gitignore": {
       "sha256": "a04e55bc1081d40bc1f4b8a4cdb6434acc05db23a5130fbca5a8eb48836a2508",
@@ -30,8 +30,8 @@
       "size": 19338
     },
     "FortiAIOps_Terraform/AWS/FortiAIOps_CloudShell.sh": {
-      "sha256": "52737b2671a43a20339e037d625efc8d71d7a5c2866dcac16fa4e5e3a27c5e6d",
-      "size": 44939
+      "sha256": "8e211921a8b266e59e2b7e3dc79aba0d86f91976e983d20c78b8fdd7e3dbd2c7",
+      "size": 48011
     },
     "FortiAIOps_Terraform/AWS/output.tf": {
       "sha256": "be8cb943216539cf1ce1876ca9ff0c5cc47423e8b45334848a27e9a62f00f591",
@@ -82,8 +82,8 @@
       "size": 3970
     },
     "FortiAIOps_Terraform/Azure/FortiAIOps_CloudShell.sh": {
-      "sha256": "f447a44479c574c74944f7b909cfb8c4b5814070dbeca4b155d4419545a6de11",
-      "size": 59966
+      "sha256": "8cbb18f7791bcc21418b3572991ca932f2d298a5bea41ab4f6d4ad19cb4a96fc",
+      "size": 63163
     },
     "FortiAIOps_Terraform/Azure/output.tf": {
       "sha256": "f6d2f38c5e01981b69364756b27ff4865a1ca7ddbf3b91ae4569da9693cbd5f4",
@@ -98,8 +98,8 @@
       "size": 1518
     },
     "FortiAIOps_Terraform/README.md": {
-      "sha256": "f2d10f16e535a3eb4da8d8d00c47f0f099da1a130712c3931e341f17fe7cb222",
-      "size": 20280
+      "sha256": "4ebc43e98a38ce2c6e73cbc628ea4f855abd4fb2cb85fad655b9df7368bb33a0",
+      "size": 20335
     },
     "FortiAIOps_Terraform/Shared_Resources/Management_Access.tf": {
       "sha256": "4b9b6f5abe634090a700345686520702e533e45c4cde47da0c521a8339a58639",
@@ -138,10 +138,10 @@
       "size": 4346
     },
     "SHA256SUMS": {
-      "sha256": "83cec39f94dcfa5e980495df587c2f99862846ebea0a48bb0a5b5fa635ebb0d5",
+      "sha256": "18e3789a596f8f7145b7b525d6187b3b90853d7376f1622df06d1f9835440202",
       "size": 3753
     }
   },
   "schema_version": 1,
-  "version": "2026-12-05.6"
+  "version": "2026-12-05.7"
 }

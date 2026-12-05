@@ -69,8 +69,9 @@ start_live() {
     rm -f -- "$work/display"
 }
 live_display() {
-    python3 -c '
-import json, math, os, select, signal, subprocess, sys, tempfile, termios, time
+    ui_python '
+import json, math, os, select, signal, subprocess, sys, tempfile, time
+import fortiaiops_ui as ui
 
 operation, steps, prefix, group_id, subscription, seconds, state_file = sys.argv[1:]
 create = operation == "Create"
@@ -89,18 +90,12 @@ started = time.monotonic()
 submitted = None
 state, completed = "Checking", 0
 expanded = False
-last_frame = None
+frame = ui.Frame(fullscreen=True)
 pending = None
 next_poll = 0
 inventory = dict.fromkeys([*groups, "Resource group"], "Checking")
 messages = bytearray()
-unicode = "utf" in (sys.stdout.encoding or "").lower()
 rich = "256color" in os.getenv("TERM", "") or os.getenv("COLORTERM") in ("truecolor", "24bit")
-shades = ("38;5;37", "38;5;43", "38;5;79", "38;5;116", "38;5;159") if rich else ("36",)
-
-def clock(t):
-    t = int(t)
-    return f"{t//60}:{t%60:02d}"
 
 def poll_start(kind):
     global pending, deadline, query, next_poll
@@ -178,7 +173,7 @@ def read_state():
 def rows(now, finished=False):
     columns, height = os.get_terminal_size(1)
     width = max(1, columns - 1)
-    elapsed = clock(now - started)
+    elapsed = ui.clock(int(now - started))
     owner = prefix.split("_")[0]
     label = operation + "  "
     visible = prefix[:max(0, width - len(label))]
@@ -199,16 +194,11 @@ def rows(now, finished=False):
     if create and not error and state != "Succeeded":
         remaining = max(0, math.ceil(budget - age))
         if remaining:
-            timer += f"  {clock(remaining)} est. left"
+            timer += f"  {ui.clock(remaining)} est. left"
     bar_width = min(32, width - len(status) - 2)
     bar = ""
     if bar_width >= 3:
-        filled = 0 if error else bar_width * pct // 100
-        for i, shade in enumerate(shades):
-            count = round((i+1)*filled/len(shades)) - round(i*filled/len(shades))
-            if count:
-                bar += f"\033[{shade}m" + ("━" if unicode else "=")*count
-        bar += ("\033[31m" if error else "\033[2m") + ("─" if unicode else ".")*(bar_width-filled) + "\033[0m  "
+        bar = ui.track(bar_width, pct / 100, now - started, failed=error) + "  "
     lines = [label, bar + status[:width], timer[:width]]
     if finished:
         return lines
@@ -219,40 +209,24 @@ def rows(now, finished=False):
                 lines.append(f"{label:<10}{info}"[:width])
             else:
                 lines.append(f"{label:<15}{info}"[:width])
-    hint = "D  Status strip" if expanded else "D  Resource board"
-    return lines[:max(0, height-2)] + [hint[:width]]
-
-def paint(now):
-    global last_frame
-    lines = rows(now)
-    if lines == last_frame:
-        return
-    last_frame = lines
-    # Home and erase the old rows on every repaint, including after a resize.
-    sys.stdout.write("\033[H" + "\033[K\n".join(lines) + "\033[K\033[J")
-    sys.stdout.flush()
+    return lines[:max(0, height-2)] + [ui.board_hint(expanded, width)]
 
 def close_display(*_):
     raise KeyboardInterrupt
 
 fd = 5
-saved = termios.tcgetattr(fd)
-raw = termios.tcgetattr(fd)
-raw[3] &= ~(termios.ICANON | termios.ECHO)
-raw[6][termios.VMIN], raw[6][termios.VTIME] = 1, 0
 signal.signal(signal.SIGINT, signal.SIG_IGN)  # The foreground launcher owns cancellation.
 for sig in (signal.SIGTERM, signal.SIGHUP):
     signal.signal(sig, close_display)
-with tempfile.TemporaryFile() as output:
+with tempfile.TemporaryFile() as output, ui.single_key_mode(fd):
     try:
-        termios.tcsetattr(fd, termios.TCSANOW, raw)
         sys.stdout.write("\033[?1049h\033[?25l")
         while True:
             read_state()
             now = time.monotonic()
             if expanded:
                 poll_inventory(now)
-            paint(now)
+            frame.paint(rows(now))
             ready, _, _ = select.select([0, fd], [], [], 0.25)
             if 0 in ready:
                 chunk = os.read(0, 65536)
@@ -261,18 +235,16 @@ with tempfile.TemporaryFile() as output:
                     break
                 messages.extend(chunk)
             if fd in ready:
-                keys = os.read(fd, 256)
-                for key in keys:
-                    if key in (68, 100):
-                        expanded = not expanded
-                        if not expanded:
-                            poll_stop()
-                        next_poll = 0
+                changed = ui.board_key(expanded, os.read(fd, 256))
+                if changed != expanded:
+                    expanded = changed
+                    if not expanded:
+                        poll_stop()
+                    next_poll = 0
     except KeyboardInterrupt:
         pass
     finally:
         poll_stop()
-        termios.tcsetattr(fd, termios.TCSANOW, saved)
         sys.stdout.write("\033[?25h\033[?1049l")
         sys.stdout.flush()
     if state in ("Succeeded", "Failed", "Canceled", "Create failed", "Unconfirmed", "Interrupted"):
@@ -333,96 +305,7 @@ choose() {
         prompt "$label" "$default"
         return
     fi
-    python3 -c '
-import os, select, signal, sys, termios, textwrap
-
-label, default, color, reset, *items = sys.argv[1:]
-ids = [item.split(")", 1)[0] for item in items]
-selected = ids.index(default)
-typed = ""
-fd = sys.stdin.fileno()
-out = sys.stderr
-previous_height = 0
-
-def draw():
-    global previous_height
-    width = max(1, (os.get_terminal_size(out.fileno()).columns or 80) - 1)
-    lines, row = [], ""
-    for i, item in enumerate(items):
-        segment = "  " + item + (" <--" if i == selected else "    ")
-        if row and len(row + segment.rstrip()) > width:
-            lines.append(row.rstrip())
-            row = ""
-        row += segment
-    lines.append(row.rstrip())
-    hint = f"  {label} [{ids[selected]}]:" if selected is not None else f"  {label}: choose a number"
-    if len(hint) > width:
-        hint = hint.lstrip()
-    lines.extend(["", hint])
-    lines = [part for line in lines for part in (textwrap.wrap(line, width, replace_whitespace=False,
-                                                              drop_whitespace=False) or [""])]
-    if previous_height:
-        out.write(f"\r\033[{previous_height-1}A\033[J")
-    previous_height = len(lines)
-    display = "\n".join(lines)
-    if selected is not None and color:
-        marker = items[selected] + " <--"
-        display = display.replace(marker, color + marker + reset, 1)
-    out.write(display)
-    out.flush()
-
-def interrupt(*_):
-    raise KeyboardInterrupt
-
-saved = termios.tcgetattr(fd)
-mode = saved.copy()
-mode[3] &= ~(termios.ICANON | termios.ECHO)
-mode[6] = saved[6][:]
-mode[6][termios.VMIN], mode[6][termios.VTIME] = 1, 0
-for sig in (signal.SIGHUP, signal.SIGTERM):
-    signal.signal(sig, interrupt)
-try:
-    termios.tcsetattr(fd, termios.TCSANOW, mode)
-    out.write("\n  Arrow keys or number, then Enter.\n")
-    draw()
-    while True:
-        key = os.read(fd, 1)
-        if key in (b"", b"\x04"):
-            sys.exit(2)
-        if key in (b"\n", b"\r"):
-            if selected is not None:
-                print(ids[selected])
-                break
-            typed = ""
-        elif key == b"\x1b":
-            seq = b""
-            while len(seq) < 2 and select.select([fd], [], [], 0.15)[0]:
-                byte = os.read(fd, 1)
-                if not byte:
-                    break
-                seq += byte
-            if seq[:1] not in (b"[", b"O") or seq[1:] not in (b"A", b"B", b"C", b"D"):
-                sys.exit(2)
-            step = -1 if seq[1:] in (b"A", b"D") else 1
-            selected = ((selected if selected is not None else ids.index(default)) + step) % len(items)
-            typed = ""
-        elif key.isdigit():
-            typed += key.decode()
-            selected = ids.index(typed) if typed in ids else None
-        elif key in (b"\x7f", b"\b"):
-            typed = ""
-            selected = None
-        else:
-            typed = "?"
-            selected = None
-        draw()
-except KeyboardInterrupt:
-    sys.exit(130)
-finally:
-    termios.tcsetattr(fd, termios.TCSANOW, saved)
-    out.write("\n")
-    out.flush()
-' "$label" "$default" "$prompt_color" "$reset" "$@"
+    python3 "$work/fortiaiops_ui.py" menu "$label" "$default" "$prompt_color" "$reset" "$@"
 }
 
 # Decorate display values only. Identity comparisons and CLI arguments use the original strings.
@@ -666,8 +549,8 @@ submit_stack() {
         return 1
     fi
 }
-progress() {
-    python3 -c '
+stack_progress() {
+    ui_python '
 import json
 import math
 import os
@@ -676,26 +559,17 @@ import shutil
 import subprocess
 import sys
 import time
+import fortiaiops_ui as ui
 
-mode, seconds, subscription, stack, spellings, live = sys.argv[1:]
+seconds, subscription, stack, spellings, live = sys.argv[1:]
 budget = int(seconds)
 states = {s.casefold(): s for s in json.loads(spellings)}
 terminal_states = {"Succeeded", "Failed", "Canceled"}
 interactive = sys.stdout.isatty()
 term = os.getenv("TERM", "dumb")
 color = interactive and term != "dumb" and "NO_COLOR" not in os.environ
-rich = color and ("256color" in term or "direct" in term or os.getenv("COLORTERM") in ("truecolor", "24bit"))
-unicode = interactive and term != "dumb" and sys.stdout.encoding.lower().replace("-", "") == "utf8"
-shades = ("38;5;37", "38;5;43", "38;5;79", "38;5;116", "38;5;159") if rich else ("36",)
-fill, rail = ("━", "─") if unicode else ("=", ".")
 start = time.monotonic()
 previous_width = 0
-
-def clock(seconds):
-    return f"{seconds // 60}:{seconds % 60:02d}"
-
-def tint(value, code):
-    return f"\033[{code}m{value}\033[0m" if color and value else value
 
 def draw(state, elapsed, final=False):
     global previous_width
@@ -704,13 +578,10 @@ def draw(state, elapsed, final=False):
             status.write(state)
         return
     remaining = max(0, math.ceil(budget - elapsed))
-    startup = mode == "startup"
-    terminal_error = final and not startup and state != "Succeeded"
+    terminal_error = final and state != "Succeeded"
     pct = (100 if final else min(99, int(100 * elapsed / budget)))
-    label = "Boot estimate" if startup else "Azure stack"
-    duration = clock(int(elapsed)) + " elapsed" if final or not remaining else clock(remaining) + " left"
-    if startup:
-        duration = clock(remaining) + " left"
+    label = "Azure stack"
+    duration = ui.clock(int(elapsed)) + " elapsed" if final or not remaining else ui.clock(remaining) + " left"
     value = "" if terminal_error else f"{pct}%"
     detail = "  ".join(s for s in (value, state, duration) if s)
     if not interactive:
@@ -722,22 +593,15 @@ def draw(state, elapsed, final=False):
     width = min(42, columns - len(prefix + detail + gap))
     if width < 5:
         prefix, gap = "", " "
-        short_time = clock(int(elapsed)) if final and not startup else clock(remaining)
+        short_time = ui.clock(int(elapsed)) if final else ui.clock(remaining)
         if not final and not remaining:
-            short_time = "+" + clock(int(elapsed))
+            short_time = "+" + ui.clock(int(elapsed))
         detail = " ".join(s for s in (value, state, short_time) if s)
         if len(detail) > columns:
             detail = state if terminal_error else f"{value} {short_time}"
         width = columns - len(detail + gap)
     if width >= 3:
-        filled = 0 if terminal_error else width * pct // 100
-        track = "".join(tint(fill * (round((i+1)*filled/len(shades)) - round(i*filled/len(shades))), shade)
-                        for i, shade in enumerate(shades))
-        if filled < width and not terminal_error:
-            track += tint("◉" if unicode else ">", "1;36")
-            filled += 1
-        track += tint(rail * (width - filled), "31" if terminal_error else "2")
-        line = prefix + track + gap + detail
+        line = prefix + ui.track(width, pct / 100, elapsed, failed=terminal_error) + gap + detail
     else:
         line = detail[:columns]
     if not color:
@@ -745,19 +609,6 @@ def draw(state, elapsed, final=False):
         line = line.ljust(min(columns, previous_width))
         previous_width = used
     print(("\r\033[2K" if color else "\r") + line, end="\n" if final else "", flush=True)
-
-def startup_timer():
-    while True:
-        elapsed = time.monotonic() - start
-        done = elapsed >= budget
-        draw("", elapsed, done)
-        if done:
-            print("Startup estimate elapsed. Use Verify for VM status and the console URL.")
-            return
-        if select.select([sys.stdin], [], [], min(1, budget - elapsed))[0]:
-            sys.stdin.readline()
-            print("\nStartup timer skipped. Use Verify for VM status and the console URL.")
-            return
 
 def stack_timer():
     poll_command = ["az", "stack", "sub", "show", "--subscription", subscription, "--name", stack,
@@ -803,14 +654,11 @@ def stack_timer():
             pending.communicate()
 
 try:
-    if mode == "startup":
-        startup_timer()
-    else:
-        sys.exit(stack_timer())
+    sys.exit(stack_timer())
 except KeyboardInterrupt:
     print()
     sys.exit(130)
-' "$1" "$2" "$subscription" "$name" "$stack_states" "${live_pid:+$work/display-state}"
+' "$deployment_estimate_seconds" "$subscription" "$name" "$stack_states" "${live_pid:+$work/display-state}"
 }
 
 show_startup_estimate() {
@@ -818,7 +666,9 @@ show_startup_estimate() {
     note 'Allow about 15 minutes for FortiAIOps to initialize. Verify shows VM status and the console URL.'
     [[ -t 0 && -t 1 ]] || return 0
     note 'Press Enter to skip the startup timer.'
-    progress startup "$startup_estimate_seconds"
+    python3 "$work/fortiaiops_ui.py" startup "$startup_estimate_seconds" \
+        'Startup estimate elapsed. Use Verify for VM status and the console URL.' \
+        'Startup timer skipped. Use Verify for VM status and the console URL.'
 }
 show_review() {
     python3 - "$username" "$subscription_name" "$subscription" "$region" "$version" "$data_gib" \
@@ -957,7 +807,7 @@ create_lab() {
     : >"$work/create-codes"
     local result=0
     if [[ -z $live_pid ]]; then note 'Deployment estimate: 3 minutes. Azure confirms completion.'; fi
-    submit_stack | progress stack "$deployment_estimate_seconds" || result=$?
+    submit_stack | stack_progress || result=$?
     rm -f -- "$work/params.json"
     end_live
     if [[ $result == 2 ]]; then
@@ -1278,6 +1128,243 @@ work=$(mktemp -d)
 trap 'result=$?; end_activity; end_live "$result"; rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+# @embed-terminal-ui
+# Generated from distribution/terminal_ui.py at release build time.
+cat >"$work/fortiaiops_ui.py" <<'FORTIAIOPS_TERMINAL_UI_PY'
+"""Terminal controls embedded in each standalone FortiAIOps CloudShell launcher."""
+
+from contextlib import contextmanager
+import math
+import os
+import select
+import shutil
+import signal
+import sys
+import termios
+import textwrap
+import time
+
+
+def clock(seconds):
+    minutes, seconds = divmod(max(0, int(seconds)), 60)
+    return f"{minutes}:{seconds:02d}"
+
+
+def columns():
+    return max(1, shutil.get_terminal_size((80, 24)).columns - 1)
+
+
+def colors():
+    return sys.stdout.isatty() and os.getenv("TERM", "dumb") != "dumb" and "NO_COLOR" not in os.environ
+
+
+def tint(text, code):
+    return f"\033[{code}m{text}\033[0m" if colors() and text else text
+
+
+def track(width, fraction, elapsed=0, *, failed=False):
+    width = max(0, width)
+    filled = int(width * max(0, min(1, fraction or 0))) if not failed else 0
+    term = os.getenv("TERM", "dumb")
+    unicode = sys.stdout.isatty() and term != "dumb" and (sys.stdout.encoding or "").lower().replace("-", "") == "utf8"
+    fill, rail = ("━", "─") if unicode else ("=", ".")
+    rich = "256color" in term or "direct" in term or os.getenv("COLORTERM") in ("truecolor", "24bit")
+    shades = ("38;5;37", "38;5;43", "38;5;79", "38;5;116", "38;5;159") if rich else ("36",)
+    result = ""
+    for i, shade in enumerate(shades):
+        count = (i + 1) * filled // len(shades) - i * filled // len(shades)
+        result += tint(fill * count, shade)
+    if filled < width and not failed:
+        tip = ("◉", "●", "◎", "●")[int(elapsed * 2) % 4] if unicode else ">"
+        result += tint(tip, "1;96")
+        filled += 1
+    return result + tint(rail * (width - filled), "31" if failed else ("38;5;243" if rich else "2"))
+
+
+def progress_line(label, fraction, value, detail, compact, elapsed, width):
+    label = label + "  " if width >= 44 else ""
+    cells = min(42, width - len(label) - len(value) - len(detail) - 4)
+    if cells < 5:
+        return compact[:width]
+    bar = track(cells, fraction, elapsed)
+    return tint(label, "1") + bar + "  " + tint(value, "1;36") + "  " + detail
+
+
+def board_hint(expanded, width):
+    hints = (("Press D to return to the status strip", "D: Status strip", "D: Strip", "D")
+             if expanded else ("Press D to show the resource board", "D: Resource board", "D: Board", "D"))
+    return next((hint for hint in hints if len(hint) <= width), "")
+
+
+def board_key(expanded, keys):
+    # A cursor-left escape sequence also ends in D. Only accept individual D/d keys.
+    if keys and all(key in b"Dd" for key in keys) and len(keys) % 2:
+        return not expanded
+    return expanded
+
+
+class Frame:
+    """Repaint the previous lines inline, or at the home position of an alternate screen."""
+
+    def __init__(self, *, fullscreen=False):
+        self.fullscreen = fullscreen
+        self.previous = []
+
+    def paint(self, lines):
+        if lines == self.previous:
+            return
+        if self.fullscreen:
+            text = "\033[H" + "\033[K\n".join(lines) + "\033[K\033[J"
+        else:
+            up = len(self.previous) - 1
+            home = f"\033[{up}A" if up > 0 else ""
+            text = "\r" + home + "\033[J" + "\r\n".join(lines)
+        self.previous = list(lines)
+        print(text, end="", flush=True)
+
+
+@contextmanager
+def single_key_mode(fd):
+    saved = termios.tcgetattr(fd)
+    mode = saved.copy()
+    mode[3] &= ~(termios.ICANON | termios.ECHO)
+    mode[6] = saved[6][:]
+    mode[6][termios.VMIN], mode[6][termios.VTIME] = 1, 0
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, mode)
+        yield
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, saved)
+
+
+def menu(label, default, accent, reset, items, vertical=False):
+    ids = [item.split(")", 1)[0] for item in items]
+    selected = ids.index(default)
+    typed = ""
+    fd, out = sys.stdin.fileno(), sys.stderr
+    height = 0
+
+    def draw():
+        nonlocal height
+        width = max(1, (os.get_terminal_size(out.fileno()).columns or 80) - 1)
+        lines, row = [], ""
+        for i, item in enumerate(items):
+            segment = "  " + item + (" <--" if i == selected else "    ")
+            if row and (vertical or len(row + segment.rstrip()) > width):
+                lines.append(row.rstrip())
+                row = ""
+            row += segment
+        lines.append(row.rstrip())
+        hint = f"  {label} [{ids[selected]}]:" if selected is not None else f"  {label}: choose a number"
+        lines.extend(["", hint.lstrip() if len(hint) > width else hint])
+        lines = [part for line in lines for part in
+                 (textwrap.wrap(line, width, replace_whitespace=False, drop_whitespace=False) or [""])]
+        if height:
+            out.write(f"\r\033[{height - 1}A\033[J")
+        height = len(lines)
+        display = "\n".join(lines)
+        if selected is not None and accent:
+            marker = items[selected] + " <--"
+            display = display.replace(marker, accent + marker + reset, 1)
+        out.write(display)
+        out.flush()
+
+    def interrupted(*_):
+        raise KeyboardInterrupt
+
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, interrupted)
+    with single_key_mode(fd):
+        try:
+            out.write("\n  Arrow keys or number, then Enter.\n")
+            draw()
+            while True:
+                key = os.read(fd, 1)
+                if key in (b"", b"\x04"):
+                    return 2
+                if key in (b"\n", b"\r"):
+                    if selected is not None:
+                        print(ids[selected])
+                        return 0
+                    typed = ""
+                elif key == b"\x1b":
+                    seq = b""
+                    while len(seq) < 2 and select.select([fd], [], [], 0.15)[0]:
+                        byte = os.read(fd, 1)
+                        if not byte:
+                            break
+                        seq += byte
+                    if seq not in (b"[A", b"OA", b"[B", b"OB", b"[C", b"OC", b"[D", b"OD"):
+                        return 2
+                    step = -1 if seq[1:] in (b"A", b"D") else 1
+                    base = selected if selected is not None else ids.index(default)
+                    selected = (base + step) % len(items)
+                    typed = ""
+                elif key.isdigit():
+                    typed += key.decode("ascii")
+                    selected = ids.index(typed) if typed in ids else None
+                elif key in (b"\x7f", b"\b"):
+                    typed, selected = "", None
+                else:
+                    typed, selected = "?", None
+                draw()
+        finally:
+            out.write("\n")
+            out.flush()
+
+
+def startup(duration):
+    """Return True on completion, False when the operator skips the countdown."""
+    start = time.monotonic()
+    previous_width = 0
+    try:
+        while True:
+            elapsed = time.monotonic() - start
+            remaining = max(0, math.ceil(duration - elapsed))
+            percent = f"{100 * (duration - remaining) // duration:3d}%"
+            width = columns()
+            compact = percent.strip() + "  " + clock(remaining) if width >= 10 else clock(remaining)
+            line = progress_line("Boot estimate", (duration - remaining) / duration, percent,
+                                 clock(remaining) + " left", compact, elapsed, width)
+            if width != previous_width and colors():
+                print("\r\033[2K", end="")
+            print("\r" + line, end="", flush=True)
+            previous_width = width
+            if remaining == 0:
+                return True
+            if select.select([sys.stdin], [], [], min(0.5, duration - elapsed))[0]:
+                sys.stdin.readline()
+                return False
+    finally:
+        print()
+
+
+def main(args):
+    action, *args = args
+    if action in ("menu", "vertical-menu"):
+        label, default, accent, reset, *items = args
+        return menu(label, default, accent, reset, items, vertical=action == "vertical-menu")
+    if action == "startup":
+        seconds, *messages = args
+        complete = startup(int(seconds))
+        if messages:
+            print(messages[0 if complete else 1])
+        return 0
+    raise ValueError("Unknown terminal UI action")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
+FORTIAIOPS_TERMINAL_UI_PY
+ui_python() {
+    local program=$1
+    shift
+    python3 -c $'import sys\nsys.path.insert(0, sys.argv.pop(1))\n'"$program" "$work" "$@"
+}
+# @end-terminal-ui
 while true; do
     selected=$action
     if [[ $action == menu ]]; then
