@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export AWS_PAGER="" AWS_CLI_AUTO_PROMPT=off
 
-release_version=2026-12-05.1
+release_version=2026-12-05.4
 template_name=FortiAIOps_CloudFormation.yaml
 template_sha=779b5289abc5ffda6ff49f8009fe11c1fd8be3ad951fd485f3137a802d9e9ef6
 reviewed_templates=(
@@ -503,13 +503,15 @@ create_lab() {
     parameters=$(jq -cn --arg FortiAIOpsAmi "$ami" --arg ManagementCIDR "$cidr" \
         --arg NamePrefix "$username" --arg InstanceType "$size" --arg DataDiskGiB "$data_gib" --arg VpcCIDR "$vpc" --arg SubnetCIDR "$subnet" \
         --arg PrivateIP "$private_ip" '$ARGS.named | to_entries | map({ParameterKey:.key, ParameterValue:.value})')
+    local token
+    token=$(python3 -c 'import uuid; print(uuid.uuid4())')
     created=$(aws_call cloudformation create-stack --stack-name "$stack_name" \
-        --template-body "file://$work/template.yaml" --parameters "$parameters" --capabilities CAPABILITY_NAMED_IAM \
+        --client-request-token "$token" --template-body "file://$work/template.yaml" --parameters "$parameters" --capabilities CAPABILITY_NAMED_IAM \
         --tags Key=Application,Value=FortiAIOps "Key=UserPrefix,Value=$username" "Key=Name,Value=${username}_FortiAIOps" --query StackId --output text)
     check_stack_id "$created"
     printf '\nCreating %s ...\n' "$(display_target "$stack_name")"
     local wait_status
-    monitor_progress stack "$region" "$created" "$work/template.yaml" || {
+    monitor_progress create "$region" "$created" "$work/template.yaml" "$token" || {
         wait_status=$?
         if (( wait_status == 130 )); then
             note 'Stopped monitoring. Check the stack in CloudFormation.'
@@ -604,26 +606,30 @@ def boot(duration):
     finally:
         print()
 
-def completed_resources(command, expected):
+def sample(command, field):
     try:
         response = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=6, check=True)
-        rows = json.loads(response.stdout)["StackResourceSummaries"]
-        if not isinstance(rows, list):
-            return None
-        return len({row["LogicalResourceId"] for row in rows
-                    if row["ResourceStatus"] == "CREATE_COMPLETE"} & expected)
+        rows = json.loads(response.stdout)[field]
+        return rows if isinstance(rows, list) and all(isinstance(row, dict) for row in rows) else None
     except (subprocess.SubprocessError, KeyError, TypeError, ValueError):
         return None
 
-def stack(region, stack_id, template):
-    # The reviewed, checksum-pinned YAML declares the logical IDs at this indentation.
-    with open(template, encoding="utf-8") as stream:
-        resources = stream.read().split("\nResources:\n", 1)[1].split("\nOutputs:", 1)[0]
-    expected = set(re.findall(r"^  ([A-Za-z0-9]+):$", resources, re.MULTILINE))
+def stack(action, region, stack_id, inventory, token):
+    creating = action == "create"
+    with open(inventory, encoding="utf-8") as stream:
+        if creating:
+            resources = stream.read().split("\nResources:\n", 1)[1].split("\nOutputs:", 1)[0]
+            expected = set(re.findall(r"^  ([A-Za-z0-9]+):$", resources, re.MULTILINE))
+        else:
+            expected = {row["LogicalResourceId"] for row in json.load(stream)
+                        if row.get("LogicalResourceId") and row.get("ResourceStatus") != "DELETE_COMPLETE"}
     aws = ["aws", "--region", region, "cloudformation"]
     target = ["--stack-name", stack_id]
-    sample = aws + ["list-stack-resources"] + target + ["--output", "json"]
-    waiter = subprocess.Popen(aws + ["wait", "stack-create-complete"] + target, stdin=subprocess.DEVNULL)
+    resources_cmd = aws + ["list-stack-resources"] + target + ["--output", "json"]
+    events_cmd = aws + ["describe-stack-events"] + target + ["--no-paginate", "--output", "json"]
+    waiter = subprocess.Popen(aws + ["wait", f"stack-{action}-complete"] + target, stdin=subprocess.DEVNULL)
+    done_status = "CREATE_COMPLETE" if creating else "DELETE_COMPLETE"
+    observed, seen_events = set(), set()
     start = next_poll = time.monotonic()
     count = None
     previous = ""
@@ -631,17 +637,40 @@ def stack(region, stack_id, template):
     try:
         while True:
             result = waiter.poll()
-            if result is None and time.monotonic() >= next_poll:
-                count = completed_resources(sample, expected)
+            if time.monotonic() >= next_poll or result is not None:
+                events = sample(events_cmd, "StackEvents")
+                for event in reversed(events or []):
+                    resource, status = event.get("LogicalResourceId", ""), event.get("ResourceStatus", "")
+                    ident = event.get("EventId")
+                    if (event.get("StackId") != stack_id or event.get("ClientRequestToken") != token
+                            or not ident or ident in seen_events or not re.fullmatch("[A-Za-z0-9]+", resource)
+                            or not re.fullmatch("[A-Z_]+", status)):
+                        continue
+                    seen_events.add(ident)
+                    if resource in expected and status == done_status:
+                        observed.add(resource)
+                    if interactive and previous_length:
+                        print("\r" + " " * min(previous_length, columns()) + "\r", end="")
+                        previous_length = 0
+                    line = f"  {resource}  {status}"
+                    print(line[:columns()] if interactive else line, flush=True)
+                if result is None:
+                    rows = sample(resources_cmd, "StackResourceSummaries")
+                    if rows is not None:
+                        observed.update(row.get("LogicalResourceId") for row in rows
+                                        if row.get("ResourceStatus") == done_status and row.get("LogicalResourceId") in expected)
+                    count = len(observed) if expected and (rows is not None or events) else None
                 next_poll = time.monotonic() + 8
-                result = waiter.poll()
+                # Loop once after the waiter finishes to collect the final events.
+                if result is None and waiter.poll() is not None:
+                    continue
             if result not in (0, None):
                 return 130 if result in (-2, 130) else 1
 
             elapsed = time.monotonic() - start
             duration = clock(int(elapsed)) + " elapsed"
             if result == 0:
-                fraction, value = 1, "100%  Stack complete"
+                fraction, value = 1, ("100%  Stack complete" if creating else "100%  Stack deleted")
             elif count is None:
                 fraction, value = None, "Waiting for resource status"
             elif count == len(expected):
@@ -679,7 +708,7 @@ try:
     if sys.argv[1] == "boot":
         boot(int(sys.argv[2]))
     else:
-        sys.exit(stack(*sys.argv[2:]))
+        sys.exit(stack(*sys.argv[1:]))
 except KeyboardInterrupt:
     sys.exit(130)
 ' "$@"
@@ -850,10 +879,22 @@ destroy_lab() {
     done
     identify_stack "$target"
     deletable
-    aws_call cloudformation delete-stack --stack-name "$target"
+    local token wait_status
+    token=$(python3 -c 'import uuid; print(uuid.uuid4())')
+    if ! aws_call cloudformation list-stack-resources --stack-name "$target" --output json |
+        jq -ce '.StackResourceSummaries | arrays' > "$work/delete-inventory.json"; then
+        printf '[]\n' > "$work/delete-inventory.json"
+    fi
+    aws_call cloudformation delete-stack --stack-name "$target" --client-request-token "$token"
     printf '\nDeleting %s ...\n' "$(display_target "$stack_name")"
-    aws_call cloudformation wait stack-delete-complete --stack-name "$target" ||
+    monitor_progress delete "$region" "$target" "$work/delete-inventory.json" "$token" || {
+        wait_status=$?
+        if (( wait_status == 130 )); then
+            note 'Stopped monitoring. Check the stack in CloudFormation.'
+            exit 130
+        fi
         fail 'Deletion did not complete during the wait. Review CloudFormation Events.'
+    }
     success "$(display_target "$stack_name" "$success_color") deleted."
 }
 
